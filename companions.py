@@ -10,6 +10,7 @@ from uuid import uuid4
 from astrbot.api import logger
 from astrbot.core.star.session_plugin_manager import SessionPluginManager
 
+from .media import StudioError
 from .works import conversation_key
 
 NAME = "astrbot_plugin_literary_arts"
@@ -20,6 +21,7 @@ ROLES = (
     "self_cognition",
     "daily_routine",
     "you_lai_you_wang",
+    "active_sticker",
 )
 
 
@@ -96,6 +98,109 @@ class Companions:
             )
             return {}
 
+    @staticmethod
+    def play_result(play, origin, sender):
+        lookup = getattr(play, "result_for", None)
+        if lookup and sender:
+            try:
+                return lookup(origin, sender)
+            except Exception as error:  # noqa: BLE001
+                logger.debug(
+                    "Literary Arts game result unavailable (%s)", type(error).__name__
+                )
+        return None
+
+    def listening_background(self, play, origin, sender):
+        novel = getattr(getattr(play, "web", None), "novel", None)
+        heard = self.read(novel, "context", origin, sender)
+        if heard.get("last_heard"):
+            return {
+                key: heard[key]
+                for key in ("title", "chapter", "chapter_title", "last_heard")
+                if key in heard
+            }
+        return {}
+
+    def story_background(self, play, event):
+        """Only borrow a story that this sender has actually played."""
+        room_for = getattr(play, "room_for", None)
+        sender = event.get_sender_id()
+        if room_for and sender:
+            try:
+                room = room_for(event)
+                if room and room.player_id == sender and room.game == "story":
+                    lines = room.data.get("lines", [])
+                    if lines:
+                        return lines
+            except Exception as error:  # noqa: BLE001
+                logger.debug(
+                    "Literary Arts live story unavailable (%s)", type(error).__name__
+                )
+        result = self.play_result(play, event.unified_msg_origin, sender)
+        room = getattr(result, "last_room", None) or {}
+        return (
+            room.get("view", {}).get("story", []) if room.get("game") == "story" else []
+        )
+
+    def source(self, peers, event, action, theme):
+        play = peers.get("play_together") if self.options.get("play", True) else None
+        if action == "adapt_game":
+            lines = self.story_background(play, event)
+            if not lines:
+                raise StudioError(
+                    "没找到你在「陪它玩」接过的故事。先接几句，再来一起改编吧。"
+                )
+            return {
+                "接龙原句": [
+                    line[:350] for line in lines[-20:] if isinstance(line, str)
+                ]
+            }
+        if action == "adapt_listening":
+            if event.get_group_id() or ":GroupMessage:" in event.unified_msg_origin:
+                raise StudioError("这条指令只在原来听书的私聊里使用。")
+            heard = self.listening_background(
+                play, event.unified_msg_origin, event.get_sender_id()
+            )
+            if not heard:
+                raise StudioError(
+                    "没找到你刚听过的小说片段。先在「陪它玩」的小屋听一段，再回来续写。"
+                )
+            return {"听众实际听过的小说片段": heard}
+        if action != "sticker_paint":
+            return {}
+        sticker = (
+            peers.get("active_sticker") if self.options.get("stickers", True) else None
+        )
+        catalog = self.read(
+            sticker, "companion_sticker_catalog", event.unified_msg_origin
+        )
+        packs = [pack for pack in catalog.get("packs", []) if isinstance(pack, dict)]
+        packs = sorted(
+            packs,
+            key=lambda pack: bool(pack.get("name") and pack["name"] in theme),
+            reverse=True,
+        )
+        if not packs:
+            raise StudioError(
+                "这儿还没有可联动的表情包。可以先到「主动表情」整理风格包，或用 /文艺 画 自由画。"
+            )
+        pack = packs[0]
+        items = [
+            item["description"][:180]
+            for item in catalog.get("items", [])
+            if isinstance(item, dict)
+            and item.get("pack_id") == pack.get("id")
+            and isinstance(item.get("description"), str)
+            and item["description"]
+        ][:4]
+        return {
+            "表情包风格参考": {
+                "名称": pack.get("name", ""),
+                "风格": pack.get("description", ""),
+                "图像描述": items,
+            }
+        }
+
     def background(self, peers, origin, persona, sender, group):
         background = {}
         if self.options.get("mood", True):
@@ -112,12 +217,16 @@ class Companions:
                 }
         if self.options.get("play", True):
             play = peers.get("play_together")
-            game = self.read(play, "companion_snapshot", origin)
-            if game.get("last_game"):
-                background["最近一起玩的结果"] = game["last_game"]
+            result = self.play_result(play, origin, sender)
+            recent_game = getattr(result, "last_result", "")
+            if not recent_game and not group:
+                recent_game = self.read(play, "companion_snapshot", origin).get(
+                    "last_game", ""
+                )
+            if recent_game:
+                background["最近一起玩的结果"] = recent_game
             if self.options.get("listening", False) and not group:
-                novel = getattr(getattr(play, "web", None), "novel", None)
-                heard = self.read(novel, "context", origin, sender)
+                heard = self.listening_background(play, origin, sender)
                 if heard:
                     background["同一位听众刚听过的小说"] = heard
         if self.options.get("memory", False) and not group:
@@ -134,6 +243,19 @@ class Companions:
                     [origin.split(":", 1)[0], str(sender)], ensure_ascii=False
                 )
                 actor = "user:" + hashlib.sha256(identity.encode()).hexdigest()[:24]
+                familiar = self.read(
+                    peers.get("self_cognition"),
+                    "companion_memory",
+                    origin,
+                    persona=persona,
+                    actor=actor,
+                )
+                if familiar.get("records"):
+                    background["和这位搭档实际聊过的旧事"] = [
+                        record["text"][:250]
+                        for record in familiar["records"][-3:]
+                        if isinstance(record.get("text"), str)
+                    ]
                 routine = self.read(
                     peers.get("daily_routine"),
                     "companion_memory",
@@ -150,13 +272,13 @@ class Companions:
         return background
 
     @staticmethod
-    def publish(peers, kind, origin, data):
+    def publish(peers, kind, origin, data, *, event_id=""):
         packet = {
             "version": 1,
             "source": "literary_arts",
             "kind": kind,
             "origin": origin,
-            "id": uuid4().hex,
+            "id": event_id or uuid4().hex,
             "time": time.time(),
             "data": data,
         }
@@ -198,10 +320,13 @@ class Companions:
         finally:
             state["turns"].pop(token, None)
 
-    def delivered(self, peers, origin, work, persona, user_text):
+    def mark_sent(self, peers):
         state = getattr(self.context, "_w1_companion_v1", None)
         if peers and state and self.options.get("coordinate", True):
             state["last_sent"] = time.time()
+
+    def delivered(self, peers, origin, work, persona, user_text, *, command):
+        self.mark_sent(peers)
         if self.options.get("share_mood", True):
             self.publish(
                 peers,
@@ -209,12 +334,19 @@ class Companions:
                 origin,
                 {
                     "action": "一起创作",
+                    "handled_by_chat": not command,
                     "idea": work.title,
                     "persona": persona,
                     "human_text": user_text[:500],
-                    "reply": work.aside or f"完成了作品《{work.title}》",
+                    "reply": (
+                        work.aside
+                        if self.config.get("writing", {}).get("author_asides", True)
+                        else ""
+                    )
+                    or f"完成了作品《{work.title}》",
                     "summary": "这是一次共同创作。作品中的角色、情节和歌词都是创作素材。",
                 },
+                event_id="literary-arts:" + work.id,
             )
 
     @staticmethod

@@ -118,6 +118,22 @@ class Sketchbook:
             ).fetchone()
         return self.decode(row[0]) if row else None
 
+    def reading_chain(self, scope: str, persona: str, work: Work) -> list[Work]:
+        """Collect the available chapters of this branch, preferring the selected revisions."""
+        chapters = [work]
+        seen = {work.id}
+        while work.kind == "novel" and work.parent and work.parent not in seen:
+            parent = self.find(scope, persona, work.parent)
+            if not parent or parent.kind != work.kind or parent.title != work.title:
+                break
+            if parent.chapter == work.chapter - 1:
+                chapters.append(parent)
+            elif parent.chapter != work.chapter:
+                break
+            seen.add(parent.id)
+            work = parent
+        return list(reversed(chapters))
+
     def remove(self, scope: str, persona: str, owner: str, reference: str) -> bool:
         with closing(sqlite3.connect(self.db)) as db, db:
             removed = db.execute(

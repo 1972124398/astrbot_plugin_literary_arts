@@ -345,6 +345,12 @@
           "max": 3000,
           "step": 50
         }
+      },
+      "work_context": {
+        "type": "bool",
+        "default": true,
+        "description": "聊天谈到创作时提示作品编号",
+        "hint": "限当前会话与人格。聊天模型可根据已有作品题名和编号选对原稿。"
       }
     }
   },
@@ -381,7 +387,7 @@
         "type": "bool",
         "description": "接住陪它玩里的游戏与小屋",
         "default": true,
-        "hint": "读取当前会话的游戏结果作为可选灵感，打开 /文艺 小屋 可以取个人入口。",
+        "hint": "读取这个会话中自己参与的游戏，支持接龙改编、听后续写和小屋入口。",
         "condition": {
           "enabled": true
         }
@@ -409,6 +415,25 @@
         "description": "创作时和主动聊天错开",
         "default": true,
         "hint": "创作期间与自娱自乐、陪它玩、有来有往共用忙闲状态。",
+        "condition": {
+          "enabled": true
+        }
+      },
+      "room_transfer": {
+        "type": "bool",
+        "default": true,
+        "description": "允许私聊作品直送小屋",
+        "hint": "使用陪它玩的小说接口送入正文和连载。重复送入可继续已有进度。",
+        "condition": {
+          "enabled": true,
+          "play": true
+        }
+      },
+      "stickers": {
+        "type": "bool",
+        "default": true,
+        "description": "让表情包风格为插画提供灵感",
+        "hint": "/文艺 表情画 可用主动表情的包名、风格说明与图片描述。",
         "condition": {
           "enabled": true
         }

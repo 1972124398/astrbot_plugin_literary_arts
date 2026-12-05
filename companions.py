@@ -56,6 +56,15 @@ class Companions:
     def options(self):
         return self.config.get("companions", {})
 
+    async def enabled_for(self, origin, name):
+        allowed = self.context.get_config(umo=origin).get("plugin_set", ["*"])
+        star = self.context.get_registered_star(name)
+        if not any(
+            value in allowed for value in ("*", name, getattr(star, "plugin_id", None))
+        ):
+            return False
+        return await SessionPluginManager.is_plugin_enabled_for_session(origin, name)
+
     async def peers(self, origin):
         if not self.options.get("enabled", True):
             return {}
@@ -325,29 +334,66 @@ class Companions:
         if peers and state and self.options.get("coordinate", True):
             state["last_sent"] = time.time()
 
-    def delivered(self, peers, origin, work, persona, user_text, *, command):
+    def delivered(self, peers, origin, work, voice, user_text, *, command):
         self.mark_sent(peers)
-        if self.options.get("share_mood", True):
-            self.publish(
-                peers,
-                "leisure_experience",
-                origin,
-                {
-                    "action": "一起创作",
-                    "handled_by_chat": not command,
-                    "idea": work.title,
-                    "persona": persona,
-                    "human_text": user_text[:500],
-                    "reply": (
-                        work.aside
-                        if self.config.get("writing", {}).get("author_asides", True)
-                        else ""
+        data = {
+            "action": "闲时创作并分享" if work.delivery_mode == "idle" else "一起创作",
+            "work_id": work.id,
+            "title": work.title,
+            "form": work.kind,
+            "chapter": work.chapter,
+            "persona_id": voice.id,
+            "persona": voice.prompt,
+            "mode": work.delivery_mode,
+            "handled_by_chat": not command and work.delivery_mode != "idle",
+            "human_text": user_text[:500],
+        }
+        packet = {
+            "version": 1,
+            "source": "literary_arts",
+            "kind": "creative_work",
+            "origin": origin,
+            "id": "literary-arts:" + work.id,
+            "time": time.time(),
+        }
+        for role, option in (
+            ("self_cognition", "share_cognition"),
+            ("short_term_mood", "share_mood"),
+        ):
+            if not self.options.get(option, True):
+                continue
+            peer = peers.get(role)
+            if peer is None or not getattr(peer, "config", {}).get(
+                "link_literary_arts", True
+            ):
+                continue
+            receive = getattr(peer, "companion_creative_work", None)
+            if receive:
+                try:
+                    receive(copy.deepcopy(packet | {"data": data}))
+                except Exception as error:  # noqa: BLE001
+                    logger.debug(
+                        "Literary Arts delivery receipt unavailable (%s)",
+                        type(error).__name__,
                     )
-                    or f"完成了作品《{work.title}》",
-                    "summary": "这是一次共同创作。作品中的角色、情节和歌词都是创作素材。",
-                },
-                event_id="literary-arts:" + work.id,
-            )
+            elif role == "short_term_mood":
+                aside = (
+                    work.aside
+                    if self.config.get("writing", {}).get("author_asides", True)
+                    else ""
+                )
+                self.publish(
+                    {role: peer},
+                    "leisure_experience",
+                    origin,
+                    data
+                    | {
+                        "idea": work.title,
+                        "reply": aside or f"完成了作品《{work.title}》",
+                        "summary": "作品中的角色、情节和歌词是创作素材。",
+                    },
+                    event_id=packet["id"],
+                )
 
     @staticmethod
     def origin_scope(event):

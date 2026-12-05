@@ -7,6 +7,9 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import unquote
 
+# Rows from releases before delivery tracking are treated as already shared.
+VISIBLE = "(owner = ? OR COALESCE(json_extract(content, '$.delivered'), 1) = 1)"
+
 
 def conversation_key(origin: str) -> str:
     parts = origin.split(":", 2)
@@ -34,6 +37,8 @@ class Work:
     chapter: int = 0
     asset: str = ""
     medium: str = ""
+    delivery_mode: str = "requested"
+    delivered: bool = True
     direction: dict = field(default_factory=dict)
 
     def continuity(self) -> dict:
@@ -49,6 +54,7 @@ class Work:
             "标题": self.title,
             "章数": self.chapter,
             "类型": self.kind,
+            **({"状态": "待重发"} if not self.delivered else {}),
         }
 
 
@@ -78,8 +84,8 @@ class Sketchbook:
 
     def save(self, scope: str, persona: str, owner: str, work: Work, keep: int):
         with closing(sqlite3.connect(self.db)) as db, db:
-            db.execute(
-                "INSERT INTO works (id, scope, persona, owner, content) VALUES (?, ?, ?, ?, ?)",
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO works (id, scope, persona, owner, content) VALUES (?, ?, ?, ?, ?)",
                 (
                     work.id,
                     scope,
@@ -88,6 +94,8 @@ class Sketchbook:
                     json.dumps(asdict(work), ensure_ascii=False),
                 ),
             )
+            if not inserted.rowcount:
+                return False
             expired = db.execute(
                 """SELECT id, content FROM works WHERE scope = ? AND persona = ?
                    ORDER BY seq DESC LIMIT -1 OFFSET ?""",
@@ -98,32 +106,49 @@ class Sketchbook:
             )
         for _, content in expired:
             self.discard_files(self.decode(content))
+        return True
 
-    def recent(self, scope: str, persona: str, limit: int = 8) -> list[Work]:
+    def confirm(self, identifier: str) -> bool:
+        with closing(sqlite3.connect(self.db)) as db, db:
+            changed = db.execute(
+                """UPDATE works SET content = json_set(content, '$.delivered', json('true'))
+                   WHERE id = ? AND json_extract(content, '$.delivered') = 0""",
+                (identifier,),
+            )
+            return bool(changed.rowcount)
+
+    def recent(
+        self, scope: str, persona: str, limit: int = 8, *, viewer: str | None = None
+    ) -> list[Work]:
         with closing(sqlite3.connect(self.db)) as db:
             rows = db.execute(
-                "SELECT content FROM works WHERE scope = ? AND persona = ? ORDER BY seq DESC LIMIT ?",
-                (scope, persona, limit),
+                f"""SELECT content FROM works WHERE scope = ? AND persona = ? AND {VISIBLE}
+                    ORDER BY seq DESC LIMIT ?""",
+                (scope, persona, viewer or None, limit),
             ).fetchall()
         return [self.decode(content) for (content,) in rows]
 
-    def find(self, scope: str, persona: str, reference: str) -> Work | None:
+    def find(
+        self, scope: str, persona: str, reference: str, *, viewer: str | None = None
+    ) -> Work | None:
         if not reference or reference.lower() in {"最近", "latest"}:
-            works = self.recent(scope, persona, 1)
+            works = self.recent(scope, persona, 1, viewer=viewer)
             return works[0] if works else None
         with closing(sqlite3.connect(self.db)) as db:
             row = db.execute(
-                "SELECT content FROM works WHERE scope = ? AND persona = ? AND id = ?",
-                (scope, persona, reference.lstrip("#").lower()),
+                f"""SELECT content FROM works WHERE scope = ? AND persona = ? AND id = ? AND {VISIBLE}""",
+                (scope, persona, reference.lstrip("#").lower(), viewer or None),
             ).fetchone()
         return self.decode(row[0]) if row else None
 
-    def reading_chain(self, scope: str, persona: str, work: Work) -> list[Work]:
+    def reading_chain(
+        self, scope: str, persona: str, work: Work, *, viewer: str | None = None
+    ) -> list[Work]:
         """Collect the available chapters of this branch, preferring the selected revisions."""
         chapters = [work]
         seen = {work.id}
         while work.kind == "novel" and work.parent and work.parent not in seen:
-            parent = self.find(scope, persona, work.parent)
+            parent = self.find(scope, persona, work.parent, viewer=viewer)
             if not parent or parent.kind != work.kind or parent.title != work.title:
                 break
             if parent.chapter == work.chapter - 1:

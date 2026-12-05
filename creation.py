@@ -142,7 +142,18 @@ class Creator:
     def __init__(self, context, config, media):
         self.context, self.config, self.media = context, config, media
 
-    async def draft(self, origin, voice, background, kind, theme, previous, action):
+    async def draft(
+        self,
+        origin,
+        voice,
+        background,
+        kind,
+        theme,
+        previous,
+        action,
+        *,
+        length_override=None,
+    ):
         settings = self.config.get("writing", {})
         provider_id = settings.get(
             "provider_id"
@@ -167,9 +178,12 @@ class Creator:
             }[action],
             "类型": LABELS[kind],
             "主题或改动": theme,
-            "篇幅": default_size
-            if action == "coauthor"
-            else (settings.get("length") or default_size),
+            "篇幅": length_override
+            or (
+                default_size
+                if action == "coauthor"
+                else (settings.get("length") or default_size)
+            ),
             "语言偏好": settings.get("language") or "跟随用户，尊重题目明示的语言",
             "额外创作偏好": settings.get("style", ""),
             "最近对话": voice.recent,

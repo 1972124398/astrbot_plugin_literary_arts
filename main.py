@@ -16,11 +16,11 @@ from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.star.session_plugin_manager import SessionPluginManager
 
 from .companions import NAME, Companions, genuine_message
-from .creation import Creator, resolve_voice
+from .creation import Creator, Voice, resolve_voice
 from .media import Media, StudioError
 from .prompts import ALIASES, IDEAS, LABELS
 from .reading_room import transfer
-from .works import Sketchbook
+from .works import Sketchbook, Work, conversation_key
 
 TOOL = "literary_arts_studio"
 ACTION = {
@@ -101,6 +101,100 @@ class LiteraryArts(Star):
             name in allowed for name in ("*", NAME, getattr(star, "plugin_id", None))
         ) and await SessionPluginManager.is_plugin_enabled_for_session(origin, NAME)
 
+    async def companion_read_in_room(self, event, reference="最近", *, command=False):
+        """Play Together can request the same private reading handoff as our own command."""
+        if "play_together" not in await self.link.peers(event.unified_msg_origin):
+            return "文学艺术和陪它玩的作品直送尚未连通。"
+        return await self.run(
+            event, "room", "", "", reference or "最近", command=command
+        )
+
+    async def companion_idle_options(self, origin, persona):
+        """Tell the existing leisure planner which forms it can choose."""
+        if ":FriendMessage:" not in origin or not self.config.get("enabled", True):
+            return {}
+        if not self.link.options.get("idle_creation", True):
+            return {}
+        if not await self.link.enabled_for(origin, NAME):
+            return {}
+        peer = (await self.link.peers(origin)).get("self_amusement")
+        if peer is None or "art" not in peer.config.get("activities", ()):
+            return {}
+        forms = {
+            kind: self.kinds[kind] for kind in ("poem", "story") if kind in self.kinds
+        }
+        if not forms:
+            return {}
+        return {
+            "forms": forms,
+            "recent_works": [
+                work.title_context()
+                for work in self.book.recent(
+                    conversation_key(origin), persona or "default", 4
+                )
+            ],
+        }
+
+    async def companion_draft_for_leisure(
+        self, origin, *, persona, persona_prompt, kind, theme
+    ):
+        """Prepare a draft. The caller owns pacing and decides whether it is delivered."""
+        options = await self.companion_idle_options(origin, persona)
+        forms = options.get("forms", {})
+        if not forms or not theme.strip():
+            return None
+        if kind not in forms:
+            kind = next(iter(forms))
+        scope = conversation_key(origin)
+        voice = Voice(persona or "default", persona_prompt, [])
+        pending = (scope, voice.id)
+        if pending in self.drafting:
+            return None
+        self.drafting.add(pending)
+        try:
+            peers = await self.link.peers(origin)
+            mood = self.link.read(
+                peers.get("short_term_mood"), "companion_snapshot", origin
+            )
+            background = {
+                "闲时创作": "这是你自己起意的原创小作品。aside 像随手递给朋友，不提用户刚刚要求。"
+            }
+            if mood.get("ambient_emotion"):
+                background["当下心情"] = mood["ambient_emotion"]
+            work = await self.creator.draft(
+                origin,
+                voice,
+                background,
+                kind,
+                theme.strip(),
+                None,
+                "create",
+                length_override="写短短几行或一小段，约 60 至 140 个中文字",
+            )
+            if not self.config.get("writing", {}).get("author_asides", True):
+                work.aside = ""
+            work.delivery_mode = "idle"
+            return work
+        finally:
+            self.drafting.discard(pending)
+
+    async def companion_leisure_delivered(
+        self, origin, *, persona, persona_prompt, sender, work
+    ):
+        """Save only after Self Amusement's normal delivery reports success."""
+        if not isinstance(work, Work) or work.delivery_mode != "idle":
+            return False
+        voice = Voice(persona or "default", persona_prompt, [])
+        if not self.save_work(conversation_key(origin), voice.id, sender, work):
+            return False
+        peers = await self.link.peers(origin)
+        self.link.delivered(peers, origin, work, voice, "", command=False)
+        return True
+
+    def save_work(self, scope, persona, sender, work):
+        keep = self.config.get("library", {}).get("keep", 60)
+        return self.book.save(scope, persona, sender, work, keep)
+
     @property
     def kinds(self):
         selected = self.config.get("kinds", list(LABELS.values()))
@@ -177,7 +271,10 @@ class LiteraryArts(Star):
                 if persona_id is None:
                     persona_id = (await self.voice(event)).id
                 works = self.book.recent(
-                    self.link.origin_scope(event), persona_id or "default", 8
+                    self.link.origin_scope(event),
+                    persona_id or "default",
+                    8,
+                    viewer=event.get_sender_id(),
                 )
             except Exception as error:  # noqa: BLE001
                 logger.debug(
@@ -225,19 +322,49 @@ class LiteraryArts(Star):
         """
         if not self.config.get("natural", True):
             return "当前已关闭自然对话创作，可以使用 /文艺 命令。"
-        key = (action, kind, theme, reference)
-        sent = event.get_extra("literary_arts.sent") or {}
-        if key in sent:
-            return sent[key]
-        result = await self.run(
-            event, action, ALIASES.get(kind, kind), theme, reference, command=False
+        action = action.strip().lower()
+        kind = kind.strip()
+        kind = ALIASES.get(kind, kind.lower())
+        theme = theme.strip()
+        reference = reference.strip().lstrip("#").lower()
+        if reference == "latest":
+            reference = "最近"
+        if reference == "最近" and action in {
+            "continue",
+            "revise",
+            "show",
+            "read",
+            "export",
+        }:
+            reference = ""
+        if action == "room":
+            return await self.run(event, action, kind, theme, reference, command=False)
+        return await self.once(
+            event,
+            (action, kind, theme, reference),
+            lambda: self.run(event, action, kind, theme, reference, command=False),
         )
-        if not result:
-            result = "作品已经直接发给用户。"
-        if result.startswith("已"):
-            sent[key] = result
-            event.set_extra("literary_arts.sent", sent)
-        return result
+
+    @staticmethod
+    async def once(event, key, run):
+        """Concurrent calls share the result. Failed or cancelled calls can be retried."""
+        calls = event.get_extra("literary_arts.calls")
+        if calls is None:
+            calls = {}
+            event.set_extra("literary_arts.calls", calls)
+        if key in calls:
+            return await asyncio.shield(calls[key])
+        result = calls[key] = asyncio.get_running_loop().create_future()
+        try:
+            answer = await run()
+            result.set_result(answer)
+            if not answer or not answer.startswith("已"):
+                calls.pop(key, None)
+            return answer
+        except BaseException:
+            calls.pop(key, None)
+            result.cancel()
+            raise
 
     async def run(self, event, action, kind, theme, reference, *, command):
         if not await self.available(event):
@@ -309,7 +436,7 @@ class LiteraryArts(Star):
                     None if command else f"已发送 {titled(work)}，作品编号 #{work.id}。"
                 )
             result = await self.archive(
-                event, scope, voice.id, action, reference.strip()
+                event, scope, voice, action, reference.strip(), command=command
             )
             if result:
                 return result
@@ -329,14 +456,20 @@ class LiteraryArts(Star):
     ):
         previous = None
         if action in {"continue", "revise"} or reference:
-            previous = self.book.find(scope, voice.id, reference)
+            previous = self.book.find(
+                scope, voice.id, reference, viewer=event.get_sender_id()
+            )
             if not previous:
                 raise StudioError("作品簿里找不到这一份。用 /文艺 作品 看看吧。")
             if action != "create":
                 kind = previous.kind
         if action == "coauthor":
             if kind not in {"story", "novel", "poem", "play"}:
-                kind = "story" if not previous else previous.kind
+                if previous:
+                    raise StudioError(
+                        "共创可以轮流接故事、小说、诗或剧本。画作和音乐可以用 /文艺 改稿。"
+                    )
+                kind = "story"
             if not theme:
                 raise StudioError(
                     "留一句你写的开头给我。比如 /文艺 共创 有人在月亮背面敲门"
@@ -345,9 +478,16 @@ class LiteraryArts(Star):
             raise StudioError("这个创作类型现在没开放。输入 /文艺 查看可玩的类型。")
         if not theme and not previous:
             raise StudioError("给我一个题目吧，或者用 /文艺 盲盒 抽一份新作。")
-        theme = theme or (
-            "沿用原作的调子，换一种有意思的写法" if action == "revise" else "接着往下写"
-        )
+        if not theme:
+            defaults = {
+                ("revise", kind): "沿用原作的调子，换一种有意思的写法",
+                ("create", "paint"): "为前作画一张封面",
+                ("create", "music"): "为前作谱一段主题音乐",
+            }
+            theme = defaults.get(
+                (action, kind),
+                "用前作做灵感，写一份新作" if action == "create" else "接着往下写",
+            )
         pending = (scope, voice.id)
         if pending in self.drafting:
             raise StudioError("我还在写这一份。等它出来就可以继续。")
@@ -372,36 +512,68 @@ class LiteraryArts(Star):
             work = await self.creator.draft(
                 origin, voice, background | source, kind, theme, previous, action
             )
+            work.delivered = False
             fallback = False
             try:
                 if kind in {"paint", "music"}:
                     fallback = await self.creator.media.render(work)
-                keep = self.config.get("library", {}).get("keep", 60)
-                self.book.save(scope, voice.id, sender, work, keep)
+                self.save_work(scope, voice.id, sender, work)
             except BaseException:
                 self.book.discard_files(work)
                 raise
             await self.show(event, work, fallback=fallback)
-            self.link.delivered(
-                peers, origin, work, voice.prompt, theme, command=command
-            )
+            self.mark_delivery(event, work.kind)
+            self.confirm_work(event, work, voice, peers, command=command)
+
             return work
 
+    def confirm_work(self, event, work, voice, peers, *, command):
+        if self.book.confirm(work.id):
+            self.link.delivered(
+                peers,
+                event.unified_msg_origin,
+                work,
+                voice,
+                event.get_message_str() or "",
+                command=command,
+            )
+
+    def mark_delivery(self, event, kind):
+        if self.link.options.get("enabled", True):
+            prior = event.get_extra("literary_arts.delivered") or {}
+            kinds = list(dict.fromkeys([*prior.get("kinds", []), kind]))
+            event.set_extra(
+                "literary_arts.delivered", {"version": 1, "kind": kind, "kinds": kinds}
+            )
+
+    @staticmethod
+    async def send_chain(event, component):
+        if getattr(event, "is_stopped", lambda: False)():
+            raise StudioError("这次投递已经结束，可用作品簿重发。")
+        sent = await event.send(MessageChain([component]))
+        if sent is False or getattr(event, "is_stopped", lambda: False)():
+            raise StudioError("聊天平台这次没有确认作品送达。可用作品簿重发。")
+
     async def send_text(self, event, text):
-        await event.send(MessageChain([Plain(text)]))
+        await self.send_chain(event, Plain(text))
 
     async def send_asset(self, event, component, path):
         try:
-            await event.send(MessageChain([component]))
+            await self.send_chain(event, component)
+        except StudioError:
+            raise
         except Exception:
             if (
                 isinstance(component, File)
                 or event.get_platform_name() == "wechat_native"
             ):
                 raise
-            await event.send(MessageChain([File(name=path.name, file=str(path))]))
+            await self.send_chain(event, File(name=path.name, file=str(path)))
 
     async def show(self, event, work, *, fallback=False):
+        path = self.book.files / work.asset if work.asset else None
+        if path and not path.is_file():
+            raise StudioError("这份作品的附件已不在作品簿里。")
         meta = (
             f"〔{LABELS[work.kind]} · #{work.id}"
             + (f" · {work.medium}" if work.medium else "")
@@ -426,10 +598,7 @@ class LiteraryArts(Star):
         limit = max(240, settings.get("message_chars", 1300))
         for text in chunks(formatted, limit):
             await self.send_text(event, text)
-        if work.asset:
-            path = self.book.files / work.asset
-            if not path.is_file():
-                raise StudioError("这份作品的附件已不在作品簿里。")
+        if path:
             if work.kind == "paint":
                 component = Image.fromFileSystem(str(path))
             elif (
@@ -441,13 +610,17 @@ class LiteraryArts(Star):
                 component = Record.fromFileSystem(str(path))
             await self.send_asset(event, component, path)
 
-    async def archive(self, event, scope, persona_id, action, reference):
+    async def archive(self, event, scope, voice, action, reference, *, command):
+        persona_id = voice.id
+        sender = event.get_sender_id()
         if action == "list":
-            works = self.book.recent(scope, persona_id)
+            works = self.book.recent(scope, persona_id, viewer=sender)
             if not works:
                 return "作品簿还是空的。丢给我一个题目，或者抽一份 /文艺 盲盒。"
             return "最近的作品\n" + "\n".join(
-                f"#{work.id}  {titled(work)} · {LABELS[work.kind]}" for work in works
+                f"#{work.id}  {titled(work)} · {LABELS[work.kind]}"
+                + (" · 待重发" if not work.delivered else "")
+                for work in works
             )
         if action == "delete":
             if not reference:
@@ -455,19 +628,24 @@ class LiteraryArts(Star):
             if self.book.remove(scope, persona_id, event.get_sender_id(), reference):
                 return "这份作品已从作品簿拿掉。"
             return "找不到这份作品，或者它由同一个群里的另一位搭档发起。"
-        work = self.book.find(scope, persona_id, reference)
+        work = self.book.find(scope, persona_id, reference, viewer=sender)
         if not work:
             return "作品簿里找不到这一份。用 /文艺 作品 看看吧。"
         if action == "show":
             await self.show(event, work)
+            self.mark_delivery(event, work.kind)
         elif action == "read":
             origin = event.unified_msg_origin
             peers = await self.link.peers(origin)
             with self.link.drafting(peers, origin, command=False):
                 await self.read(event, work)
                 self.link.mark_sent(peers)
+            self.mark_delivery(event, "read")
         else:
             await self.export(event, work)
+        if not work.delivered:
+            peers = await self.link.peers(event.unified_msg_origin)
+            self.confirm_work(event, work, voice, peers, command=command)
         return None
 
     async def export(self, event, work):
@@ -482,11 +660,11 @@ class LiteraryArts(Star):
             path = self.book.files / work.asset
             if not path.is_file():
                 raise StudioError("这份作品的附件已不在作品簿里。")
-            await event.send(MessageChain([File(name=path.name, file=str(path))]))
+            await self.send_chain(event, File(name=path.name, file=str(path)))
             return
         path = self.book.files / (work.id + ".txt")
         path.write_text(titled(work) + "\n\n" + work.body + "\n", encoding="utf-8")
-        await event.send(MessageChain([File(name=path.name, file=str(path))]))
+        await self.send_chain(event, File(name=path.name, file=str(path)))
 
     async def read(self, event, work):
         if work.kind in {"music", "paint"}:
@@ -514,22 +692,83 @@ class LiteraryArts(Star):
             await self.send_asset(event, Record.fromFileSystem(str(path)), path)
 
     async def companion_status(self, event):
-        peers = await self.link.peers(event.unified_msg_origin)
+        origin = event.unified_msg_origin
+        peers = await self.link.peers(origin)
         painting = self.config.get("painting", {}).get("backend", "本地")
         music = self.config.get("music", {}).get("backend", "本地")
-        linked = "、".join(PEER_NAMES[role] for role in peers) or "暂无"
-        base = f"文学艺术\n绘画：{painting}\n音乐：{music}\n当前会话可用的陪伴插件：{linked}"
+        lines = ["文学艺术", f"绘画：{painting} ｜ 音乐：{music}"]
+        options = self.link.options
+        if not options.get("enabled", True):
+            return "\n".join([*lines, "陪伴插件联动已关闭"])
         play = peers.get("play_together")
-        if play and self.link.options.get("play", True):
-            web = getattr(play, "web", None)
-            if web:
-                ready = web.available and getattr(
-                    getattr(web, "novel", None), "enabled", False
-                )
-                base += "\n小屋小说朗读：" + (
-                    "已连接" if ready else "请在陪它玩开启网页与小说朗读"
-                )
-        return base
+        web = getattr(play, "web", None)
+        listening = bool(web and web.available and getattr(web.novel, "enabled", False))
+        checks = (
+            (
+                "play_together",
+                "直送朗读",
+                options.get("play", True) and options.get("room_transfer", True),
+                listening,
+                "请开启陪它玩网页与小说朗读",
+            ),
+            (
+                "self_amusement",
+                "闲时创作",
+                options.get("idle_creation", True),
+                "art"
+                in getattr(peers.get("self_amusement"), "config", {}).get(
+                    "activities", ()
+                ),
+                "请勾选自娱自乐的创作活动",
+            ),
+            (
+                "self_cognition",
+                "作品记忆",
+                options.get("share_cognition", True),
+                callable(
+                    getattr(
+                        peers.get("self_cognition"), "companion_creative_work", None
+                    )
+                ),
+                "请更新同伴插件",
+            ),
+            (
+                "short_term_mood",
+                "创作心情",
+                options.get("share_mood", True),
+                callable(
+                    getattr(peers.get("short_term_mood"), "companion_observe", None)
+                ),
+                "请更新同伴插件",
+            ),
+            (
+                "active_sticker",
+                "风格参考",
+                options.get("stickers", True),
+                callable(
+                    getattr(
+                        peers.get("active_sticker"), "companion_sticker_catalog", None
+                    )
+                ),
+                "请更新同伴插件",
+            ),
+        )
+        for role, title, enabled, ready, reason in checks:
+            peer = peers.get(role)
+            if not enabled:
+                status = "已关闭"
+            elif not peer:
+                status = "本会话未启用"
+            elif role in {"self_cognition", "short_term_mood"} and not peer.config.get(
+                "link_literary_arts", True
+            ):
+                status = "同伴侧已关闭"
+            else:
+                status = "已就绪" if ready else reason
+            lines.append(f"{PEER_NAMES[role]} · {title}：{status}")
+        if ":GroupMessage:" in origin:
+            lines.append("个人小屋和闲时创作在私聊使用。")
+        return "\n".join(lines)
 
     async def room(self, event, reference, *, replace, command):
         origin = event.unified_msg_origin
@@ -538,30 +777,38 @@ class LiteraryArts(Star):
         get_room = getattr(play, "room_link", None)
         if not self.link.options.get("play", True) or not get_room:
             return "陪它玩的小屋在此会话未启用。可以用 /文艺 朗读 把文字念出来。"
-        if event.get_group_id() or ":GroupMessage:" in origin:
+        if event.get_group_id() or ":FriendMessage:" not in origin:
             return "个人小屋的入口只能在私聊发。群里的作品可以用 /文艺 朗读 或 /文艺 导出。"
         chain = []
         if reference:
             scope = self.link.origin_scope(event)
             voice = await self.voice(event)
+            sender = event.get_sender_id()
             if reference.lower() in {"最近", "latest"}:
                 work = next(
                     (
                         work
-                        for work in self.book.recent(scope, voice.id, -1)
+                        for work in self.book.recent(scope, voice.id, -1, viewer=sender)
                         if not work.asset and work.body
                     ),
                     None,
                 )
             else:
-                work = self.book.find(scope, voice.id, reference)
+                work = self.book.find(scope, voice.id, reference, viewer=sender)
             if not work:
                 return "作品簿里没有找到这份文字作品。用 /文艺 作品 查看可选编号。"
             if work.asset or not work.body:
                 return "小屋支持朗读文字作品。画作和音乐可以用 /文艺 重发。"
             if not self.link.options.get("room_transfer", True):
                 return "作品直送已关闭。可以发 /文艺 小屋 打开入口，再自行粘贴正文。"
-            chain = self.book.reading_chain(scope, voice.id, work)
+            chain = self.book.reading_chain(scope, voice.id, work, viewer=sender)
+        key = ("room", chain[-1].id if chain else "", replace)
+        receipt = await self.once(
+            event, key, lambda: self.deliver_room(event, play, get_room, chain, replace)
+        )
+        return None if command and receipt.startswith("已") else receipt
+
+    async def deliver_room(self, event, play, get_room, chain, replace):
         try:
             url = await get_room(event)
         except Exception:  # noqa: BLE001
@@ -580,4 +827,5 @@ class LiteraryArts(Star):
             else:
                 message = f"{title}已放进小屋。打开「小说朗读」就能听。"
         await self.send_text(event, message + "\n" + url)
-        return None if command else "已把小屋的个人入口直接发给用户。"
+        self.mark_delivery(event, "room")
+        return "已把小屋的个人入口直接发给用户。"

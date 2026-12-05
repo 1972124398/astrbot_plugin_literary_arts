@@ -55,14 +55,20 @@ def transfer_plan(book, works, replace):
     if not book:
         return works, None, "paste"
     latest = book["latest_id"]
-    if any(imported_id(entry["id"], works[-1]) for entry in book["chapters"]):
+    chapters = [entry["id"] for entry in book["chapters"]]
+    if any(imported_id(identifier, works[-1]) for identifier in chapters):
         return [], latest, "append"
+    if not book.get("serial") and chapters and chapters[-1] == latest:
+        for index, work in enumerate(works[:-1]):
+            if imported_id(latest, work) and all(
+                imported_id(identifier, ancestor)
+                for identifier, ancestor in zip(
+                    reversed(chapters), reversed(works[: index + 1])
+                )
+            ):
+                return works[index + 1 :], latest, "append"
     if replace:
         return works, latest, "paste"
-    if not book.get("serial"):
-        for index, work in enumerate(works[:-1]):
-            if imported_id(latest, work):
-                return works[index + 1 :], latest, "append"
     raise StudioError(
         "小屋正在读另一篇，或者读的是这篇的另一个版本。原进度还在。"
         "可以在私聊发 /文艺 小屋换书 " + works[-1].id + "，或用 /文艺 朗读 在聊天里听。"

@@ -437,6 +437,24 @@
         "condition": {
           "enabled": true
         }
+      },
+      "share_cognition": {
+        "type": "bool",
+        "default": true,
+        "description": "让自主认知记下真实完成的作品",
+        "hint": "把送达作品的题名、形式、章数与编号记为一次经历。作品正文和虚构情节留在原来的作品簿。",
+        "condition": {
+          "enabled": true
+        }
+      },
+      "idle_creation": {
+        "type": "bool",
+        "default": true,
+        "description": "允许自娱自乐发起短篇创作",
+        "hint": "自娱自乐启用“写首诗或一小段故事”后，可在它已允许主动发言的私聊按原节奏分享。",
+        "condition": {
+          "enabled": true
+        }
       }
     }
   }

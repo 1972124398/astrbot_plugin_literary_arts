@@ -1,0 +1,8 @@
+name: astrbot_plugin_literary_arts
+display_name: 文学艺术
+short_desc: 让聊天里的那个人写诗、连载、画画和作曲，也能和你一起改。
+desc: 沿用 AstrBot 人格，把灵感做成诗歌、故事、连载、插画、音乐和歌词。作品可续写、改稿、朗读、重发和导出；内置本地绘图与合成，支持自托管媒体模型和可选陪伴插件联动。
+author: W1
+version: v0.1.0
+astrbot_version: ">=4.29.4,<5"
+repo: https://github.com/1972124398/astrbot_plugin_literary_arts

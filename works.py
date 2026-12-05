@@ -1,0 +1,140 @@
+"""The sketchbook lives under AstrBot's plugin data directory."""
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from urllib.parse import unquote
+
+
+def conversation_key(origin: str) -> str:
+    parts = origin.split(":", 2)
+    if len(parts) == 3 and parts[1] == "GroupMessage":
+        session = parts[2].split("|")
+        group = (
+            unquote(session[2])
+            if len(session) in (3, 4) and session[1] == "group"
+            else parts[2]
+        )
+        return parts[0] + ":group:" + group
+    return origin
+
+
+@dataclass
+class Work:
+    id: str
+    kind: str
+    title: str
+    body: str
+    aside: str = ""
+    summary: str = ""
+    brief: str = ""
+    parent: str = ""
+    chapter: int = 0
+    asset: str = ""
+    medium: str = ""
+    direction: dict = field(default_factory=dict)
+
+    def continuity(self) -> dict:
+        return self.title_context() | {
+            "设定与前情": self.summary,
+            "最近的正文或原稿": self.body,
+            "创作方案": self.direction,
+        }
+
+    def title_context(self) -> dict:
+        return {
+            "编号": self.id,
+            "标题": self.title,
+            "章数": self.chapter,
+            "类型": self.kind,
+        }
+
+
+class Sketchbook:
+    def __init__(self, root: Path):
+        self.root = root
+        self.files = root / "works"
+        self.files.mkdir(parents=True, exist_ok=True)
+        self.db = root / "sketchbook.sqlite3"
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS works (
+                    seq INTEGER PRIMARY KEY, id TEXT UNIQUE, scope TEXT,
+                    persona TEXT, owner TEXT, content TEXT
+                )"""
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS works_scope ON works (scope, persona, seq)"
+            )
+
+    @staticmethod
+    def decode(content: str) -> Work:
+        data = json.loads(content)
+        return Work(
+            **{item.name: data[item.name] for item in fields(Work) if item.name in data}
+        )
+
+    def save(self, scope: str, persona: str, owner: str, work: Work, keep: int):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute(
+                "INSERT INTO works (id, scope, persona, owner, content) VALUES (?, ?, ?, ?, ?)",
+                (
+                    work.id,
+                    scope,
+                    persona,
+                    owner,
+                    json.dumps(asdict(work), ensure_ascii=False),
+                ),
+            )
+            expired = db.execute(
+                """SELECT id, content FROM works WHERE scope = ? AND persona = ?
+                   ORDER BY seq DESC LIMIT -1 OFFSET ?""",
+                (scope, persona, max(1, keep)),
+            ).fetchall()
+            db.executemany(
+                "DELETE FROM works WHERE id = ?", [(item[0],) for item in expired]
+            )
+        for _, content in expired:
+            self.discard_files(self.decode(content))
+
+    def recent(self, scope: str, persona: str, limit: int = 8) -> list[Work]:
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute(
+                "SELECT content FROM works WHERE scope = ? AND persona = ? ORDER BY seq DESC LIMIT ?",
+                (scope, persona, limit),
+            ).fetchall()
+        return [self.decode(content) for (content,) in rows]
+
+    def find(self, scope: str, persona: str, reference: str) -> Work | None:
+        if not reference or reference.lower() in {"最近", "latest"}:
+            works = self.recent(scope, persona, 1)
+            return works[0] if works else None
+        with closing(sqlite3.connect(self.db)) as db:
+            row = db.execute(
+                "SELECT content FROM works WHERE scope = ? AND persona = ? AND id = ?",
+                (scope, persona, reference.lstrip("#").lower()),
+            ).fetchone()
+        return self.decode(row[0]) if row else None
+
+    def remove(self, scope: str, persona: str, owner: str, reference: str) -> bool:
+        with closing(sqlite3.connect(self.db)) as db, db:
+            removed = db.execute(
+                "DELETE FROM works WHERE scope = ? AND persona = ? AND owner = ? AND id = ? RETURNING content",
+                (scope, persona, owner, reference.lstrip("#").lower()),
+            ).fetchone()
+        if removed:
+            self.discard_files(self.decode(removed[0]))
+        return bool(removed)
+
+    def discard_files(self, work: Work):
+        paths = [self.files / (work.id + ".txt")]
+        if work.asset:
+            paths.append(self.files / work.asset)
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                # An adapter may still have an attachment open.
+                pass

@@ -1,0 +1,418 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "启用文学艺术",
+    "default": true,
+    "hint": "允许命令与已开启的聊天工具在本会话创作。"
+  },
+  "natural": {
+    "type": "bool",
+    "description": "听懂自然语言的创作请求",
+    "default": true,
+    "hint": "使用支持工具调用的聊天模型。关闭后仍可用 /文艺。"
+  },
+  "kinds": {
+    "type": "list",
+    "description": "可以创作的类型",
+    "default": [
+      "诗歌",
+      "故事",
+      "小说",
+      "绘画",
+      "音乐",
+      "歌词",
+      "剧本",
+      "书信"
+    ],
+    "hint": "用于开关新作类型，作品簿中的旧作仍可重发和导出。",
+    "options": [
+      "诗歌",
+      "故事",
+      "小说",
+      "绘画",
+      "音乐",
+      "歌词",
+      "剧本",
+      "书信"
+    ],
+    "render_type": "checkbox"
+  },
+  "writing": {
+    "type": "object",
+    "description": "写作与人格",
+    "hint": "文字作品与图片、音乐的创作方案都由这个模型写。",
+    "items": {
+      "provider_id": {
+        "type": "string",
+        "description": "创作模型",
+        "default": "",
+        "hint": "留空跟随当前会话的聊天模型。",
+        "_special": "select_provider"
+      },
+      "language": {
+        "type": "string",
+        "description": "默认创作语言",
+        "default": "",
+        "hint": "例如 简体中文 / 日本語。留空跟随用户，题目中明示的语言优先。"
+      },
+      "style": {
+        "type": "text",
+        "description": "额外审美与创作习惯",
+        "default": "",
+        "hint": "例如 爱写小地方、喜欢有点冷的笑话、改稿少解释、小说章末留一点悬念。",
+        "full_width": true
+      },
+      "length": {
+        "type": "string",
+        "description": "默认篇幅提示",
+        "default": "",
+        "hint": "例如 小说每章约 1200 字。按需填写自然语言；共创每次只接一小段。"
+      },
+      "recent_chat": {
+        "type": "bool",
+        "description": "借用私聊的近几句对话",
+        "default": true,
+        "hint": "让专用创作模型能接刚才聊的梗。群聊使用题目、人格和显式选中的前作。"
+      },
+      "author_asides": {
+        "type": "bool",
+        "description": "保留创作者的随口一句",
+        "default": true,
+        "hint": "允许模型给作品加一两句有角色口吻的开场。"
+      },
+      "timeout_seconds": {
+        "type": "int",
+        "description": "写作等待时间（秒）",
+        "default": 90,
+        "hint": "连接慢、小说篇幅长时可加大。",
+        "slider": {
+          "min": 15,
+          "max": 300,
+          "step": 5
+        }
+      }
+    }
+  },
+  "painting": {
+    "type": "object",
+    "description": "绘画",
+    "hint": "本地插画直接可用；精细主体、写真或复杂画面可选择 Stable Diffusion WebUI 或 OpenAI 兼容服务。",
+    "items": {
+      "backend": {
+        "type": "string",
+        "description": "绘画后端",
+        "default": "本地",
+        "hint": "本地生成构图和色彩插画。外接模型使用下方服务地址。",
+        "options": [
+          "本地",
+          "Stable Diffusion WebUI",
+          "OpenAI 兼容"
+        ]
+      },
+      "shape": {
+        "type": "string",
+        "description": "画幅",
+        "default": "方形",
+        "hint": "同时应用于本地与外接绘画。OpenAI 兼容端需支持该画幅。",
+        "options": [
+          "方形",
+          "横幅",
+          "竖幅"
+        ]
+      },
+      "base_url": {
+        "type": "string",
+        "description": "绘画服务地址",
+        "default": "",
+        "hint": "Stable Diffusion WebUI 填 http://127.0.0.1:7860；OpenAI 兼容地址通常含 /v1。Docker 中填 AstrBot 能访问的地址。"
+      },
+      "api_key": {
+        "type": "string",
+        "description": "绘画密钥",
+        "default": "",
+        "hint": "OpenAI 兼容用 API Key；带 --api-auth 的 Stable Diffusion WebUI 填 用户名:密码。可留空。",
+        "secret": true
+      },
+      "model": {
+        "type": "string",
+        "description": "OpenAI 兼容模型",
+        "default": "",
+        "hint": "留空使用 gpt-image-1；Stable Diffusion WebUI 使用其当前加载的模型。",
+        "condition": {
+          "backend": "OpenAI 兼容"
+        }
+      },
+      "negative_prompt": {
+        "type": "text",
+        "description": "Stable Diffusion 反向提示词",
+        "default": "",
+        "hint": "可留空，只用于 Stable Diffusion WebUI。",
+        "condition": {
+          "backend": "Stable Diffusion WebUI"
+        }
+      },
+      "steps": {
+        "type": "int",
+        "description": "Stable Diffusion 采样步数",
+        "default": 24,
+        "hint": "只用于 Stable Diffusion WebUI。",
+        "slider": {
+          "min": 4,
+          "max": 60,
+          "step": 1
+        },
+        "condition": {
+          "backend": "Stable Diffusion WebUI"
+        }
+      },
+      "timeout_seconds": {
+        "type": "int",
+        "description": "外接绘画等待时间（秒）",
+        "default": 180,
+        "hint": "等待服务生成及下载图片的总时间。聊天工具还受 AstrBot 的工具执行时间影响。",
+        "slider": {
+          "min": 15,
+          "max": 600,
+          "step": 5
+        }
+      },
+      "fallback": {
+        "type": "bool",
+        "description": "外接失败时用本地插画",
+        "default": true,
+        "hint": "使用同一份构图和配色继续生成，并在聊天里标明。"
+      }
+    }
+  },
+  "music": {
+    "type": "object",
+    "description": "音乐",
+    "hint": "本地工作台生成器乐 WAV；配置 ACE-Step 1.5 可做更完整的音乐和带人声的歌曲。",
+    "items": {
+      "backend": {
+        "type": "string",
+        "description": "音乐后端",
+        "default": "本地",
+        "hint": "本地的乐器、速度、旋律和伴奏由创作模型安排。",
+        "options": [
+          "本地",
+          "ACE-Step 1.5"
+        ]
+      },
+      "local_seconds": {
+        "type": "int",
+        "description": "本地器乐长度（秒）",
+        "default": 16,
+        "hint": "适合短旋律、配乐和小样。也用于外接失败后的本地器乐。",
+        "slider": {
+          "min": 4,
+          "max": 60,
+          "step": 1
+        }
+      },
+      "delivery": {
+        "type": "string",
+        "description": "发送方式",
+        "default": "音频",
+        "hint": "可切到文件，适合对语音长度或格式有额外要求的平台。",
+        "options": [
+          "音频",
+          "文件"
+        ]
+      },
+      "base_url": {
+        "type": "string",
+        "description": "ACE-Step 服务地址",
+        "default": "",
+        "hint": "例如 http://127.0.0.1:8001。填写 API 服务地址；在 Docker 中填 AstrBot 能访问的地址。",
+        "condition": {
+          "backend": "ACE-Step 1.5"
+        }
+      },
+      "api_key": {
+        "type": "string",
+        "description": "ACE-Step 密钥",
+        "default": "",
+        "hint": "仅服务启用鉴权时填写。",
+        "secret": true,
+        "condition": {
+          "backend": "ACE-Step 1.5"
+        }
+      },
+      "model": {
+        "type": "string",
+        "description": "ACE-Step 模型",
+        "default": "",
+        "hint": "选填 DiT 模型名，留空使用后端默认模型。",
+        "condition": {
+          "backend": "ACE-Step 1.5"
+        }
+      },
+      "remote_seconds": {
+        "type": "int",
+        "description": "ACE-Step 歌曲长度（秒）",
+        "default": 30,
+        "hint": "服务端可能根据模型调整。",
+        "slider": {
+          "min": 10,
+          "max": 240,
+          "step": 5
+        },
+        "condition": {
+          "backend": "ACE-Step 1.5"
+        }
+      },
+      "thinking": {
+        "type": "bool",
+        "description": "让 ACE-Step 使用 LM 辅助编曲",
+        "default": false,
+        "hint": "已加载该服务的 LM 时可启用。",
+        "condition": {
+          "backend": "ACE-Step 1.5"
+        }
+      },
+      "timeout_seconds": {
+        "type": "int",
+        "description": "外接音乐等待时间（秒）",
+        "default": 240,
+        "hint": "包含排队、生成和下载。耗时较长时可以用 /文艺 音乐，避开聊天工具自己的超时。",
+        "slider": {
+          "min": 20,
+          "max": 600,
+          "step": 5
+        },
+        "condition": {
+          "backend": "ACE-Step 1.5"
+        }
+      },
+      "fallback": {
+        "type": "bool",
+        "description": "外接失败时用本地器乐",
+        "default": true,
+        "hint": "聊天里注明回退；人声部分以歌词形式保留。",
+        "condition": {
+          "backend": "ACE-Step 1.5"
+        }
+      }
+    }
+  },
+  "reading": {
+    "type": "object",
+    "description": "朗读",
+    "hint": "用已经配置好的 AstrBot 语音合成提供商为诗歌、故事和小说朗读。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用朗读",
+        "default": true,
+        "hint": "使用 /文艺 朗读 [编号]。"
+      },
+      "provider_id": {
+        "type": "string",
+        "description": "朗读提供商",
+        "default": "",
+        "hint": "留空跟随当前会话的语音合成提供商。",
+        "_special": "select_provider_tts",
+        "condition": {
+          "enabled": true
+        }
+      }
+    }
+  },
+  "library": {
+    "type": "object",
+    "description": "作品簿",
+    "hint": "作品保存在 AstrBot 本机。同一会话、同一人格可以查看已投递到这里的作品。",
+    "items": {
+      "keep": {
+        "type": "int",
+        "description": "每个会话和人格保留的作品数",
+        "default": 60,
+        "hint": "超过数量时从最早的作品开始清理，包括附件。",
+        "slider": {
+          "min": 5,
+          "max": 250,
+          "step": 5
+        }
+      },
+      "message_chars": {
+        "type": "int",
+        "description": "每条创作消息大致字数",
+        "default": 1300,
+        "hint": "较长小说自动分段。遇到平台字数限制时可调小。",
+        "slider": {
+          "min": 300,
+          "max": 3000,
+          "step": 50
+        }
+      }
+    }
+  },
+  "companions": {
+    "type": "object",
+    "description": "陪伴插件联动",
+    "hint": "同伴可单独安装和停用。可以在 /文艺 状态查看当前会话可用的同伴。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用可选联动",
+        "default": true,
+        "hint": "关闭后仍可使用当前人格、创作模型和作品簿。"
+      },
+      "mood": {
+        "type": "bool",
+        "description": "让即时情绪影响作品",
+        "default": true,
+        "hint": "读短期共享情绪的心境作为色调和语气灵感。",
+        "condition": {
+          "enabled": true
+        }
+      },
+      "share_mood": {
+        "type": "bool",
+        "description": "把创作经历反馈给情绪插件",
+        "default": true,
+        "hint": "作品发出后，提交本次创作主题、标题和可选作者感想，供情绪侧理解共创经历。",
+        "condition": {
+          "enabled": true
+        }
+      },
+      "play": {
+        "type": "bool",
+        "description": "接住陪它玩里的游戏与小屋",
+        "default": true,
+        "hint": "读取当前会话的游戏结果作为可选灵感，打开 /文艺 小屋 可以取个人入口。",
+        "condition": {
+          "enabled": true
+        }
+      },
+      "listening": {
+        "type": "bool",
+        "description": "私聊接住刚听过的小说",
+        "default": false,
+        "hint": "使用陪它玩中属于这位听众的近期小说朗读记录作为可选灵感。",
+        "condition": {
+          "enabled": true
+        }
+      },
+      "memory": {
+        "type": "bool",
+        "description": "用私聊的长期性格与日常做灵感",
+        "default": false,
+        "hint": "允许读取自主认知的人格性格与偏好、日常调查中当前搭档的少量记录。",
+        "condition": {
+          "enabled": true
+        }
+      },
+      "coordinate": {
+        "type": "bool",
+        "description": "创作时和主动聊天错开",
+        "default": true,
+        "hint": "创作期间与自娱自乐、陪它玩、有来有往共用忙闲状态。",
+        "condition": {
+          "enabled": true
+        }
+      }
+    }
+  }
+}

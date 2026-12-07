@@ -17,7 +17,7 @@ from astrbot.core.star.session_plugin_manager import SessionPluginManager
 
 from .companions import NAME, Companions, genuine_message
 from .creation import Creator, Voice, resolve_voice
-from .media import Media, StudioError
+from .media import Media, StudioError, painting_model
 from .prompts import ALIASES, IDEAS, LABELS
 from .reading_room import transfer
 from .works import Sketchbook, Work, conversation_key
@@ -694,7 +694,11 @@ class LiteraryArts(Star):
     async def companion_status(self, event):
         origin = event.unified_msg_origin
         peers = await self.link.peers(origin)
-        painting = self.config.get("painting", {}).get("backend", "本地")
+        painting_options = self.config.get("painting", {})
+        painting = painting_options.get("backend", "本地")
+        model = painting_model(painting, painting_options)
+        if model:
+            painting = f"{painting}（{model}）"
         music = self.config.get("music", {}).get("backend", "本地")
         lines = ["文学艺术", f"绘画：{painting} ｜ 音乐：{music}"]
         options = self.link.options

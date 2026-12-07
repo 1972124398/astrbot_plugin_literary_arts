@@ -37,25 +37,34 @@
 ## 设置画面
 
 - **写作与人格**可选独立模型、默认语言和篇幅，填写喜欢的题材或表达习惯，并调整角色的随口一句和私聊上下文。
-- **绘画**可换画幅与后端，设置服务地址、密钥、模型、采样和失败回退。
+- **绘画**可选本地、Stable Diffusion WebUI、OpenAI 兼容或阿里云百炼。通过 `/文艺 状态` 查看当前绘画后端和已选的模型。
 - **音乐**可选本地器乐或 ACE-Step 1.5，分别设长短、音频或文件发送、模型和回退。
 - **朗读**可选 AstrBot 已添加的语音合成提供商。留空时跟随会话的 TTS。
 - **作品簿**可调存档数量和长文分段大小。
 - **陪伴插件联动**可控制情绪、游戏、记忆、共创反馈和主动聊天协调。
 
-### 自托管后端
+### 外接与本地媒体后端
 
 | 后端 | 连接方法 |
 | --- | --- |
 | 本地插画 | 支持风景、拼贴、水墨和抽象构图，适合色彩小稿和封面 |
 | Stable Diffusion WebUI | 以 `--api` 启动，填写服务根地址，如 `http://127.0.0.1:7860`。如开了 `--api-auth`，密钥填 `用户名:密码` |
 | OpenAI 兼容绘图 | 填带 `/v1` 的 Base URL 和模型名。兼容服务需要提供 `/images/generations`，并返回 base64 或图片 URL |
+| 阿里云百炼 | 选择「阿里云百炼」，填百炼 API Key。默认使用北京公共接入地址和 `wan2.7-image` |
 | 本地器乐 | 模型写音符和和弦，插件合成钢琴、铃音、拨弦或 Pad，适合旋律、短配乐和小样 |
 | ACE-Step 1.5 | 启动 ACE-Step API 服务，填根地址，如 `http://127.0.0.1:8001`，有鉴权时填写密钥。使用其 `/release_task`、`/query_result` 和 `/v1/audio` 接口 |
 
 Docker 环境的地址要从 AstrBot 容器内可达。外接服务收到为该作品生成的绘画或编曲提示词，ACE-Step 也会收到成稿歌词。媒体服务失败时默认继续做本地版，并随作品说明。部分聊天适配器把语音压成语音条，可以在音乐设置切换「文件」或用导出取原档。大型媒体后端耗时较长时用命令入口，聊天工具另受 AstrBot 工具超时限制。
 
 [AstrBot 插件设置](https://docs.astrbot.app/dev/star/guides/plugin-config.html) · [Stable Diffusion WebUI API](https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/API) · [ACE-Step API](https://github.com/ACE-Music/ACE-Step-1.5/blob/main/docs/en/API.md)
+
+### 阿里云百炼文生图
+
+1. 在 **插件 → 文学艺术 → 配置 → 绘画** 把后端切到「阿里云百炼」，填写百炼 API Key，也可以给 AstrBot 进程设置 `DASHSCOPE_API_KEY`。
+2. 默认模型为万相 `wan2.7-image`。可填写 `wan2.7-image-pro`、`qwen-image-3.0` 或 `qwen-image-3.0-pro`。使用千问图像 3.0 或其他地域时，填写百炼控制台给出的业务空间接入域名，如 `https://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com`。API Key 需与接入地域匹配。
+3. 保存设置后发送 `/文艺 画 一盏在海上巡夜的灯`。百炼按所选画幅生成一张图，插件会下载为 PNG 并收入作品簿。联调时可关掉「外接失败时用本地插画」，让命令直接显示失败信息。
+
+[获取百炼 API Key](https://help.aliyun.com/zh/model-studio/get-api-key) · [万相 2.7 API](https://help.aliyun.com/zh/model-studio/wan-image-generation-and-editing-api-reference) · [千问图像 API](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference)
 
 ## 和其他 AstrBot 插件一起用
 

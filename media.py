@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -15,10 +16,12 @@ class StudioError(Exception):
     """A short problem that can be shown in chat."""
 
 
-async def request_json(session, url, payload, *, headers=None, auth=None):
+async def request_json(
+    session, url, payload, *, headers=None, auth=None, service="媒体服务"
+):
     async with session.post(url, json=payload, headers=headers, auth=auth) as response:
         if response.status >= 400:
-            raise StudioError(f"媒体服务返回 HTTP {response.status}。")
+            raise StudioError(f"{service}返回 HTTP {response.status}。")
         return await response.json(content_type=None)
 
 
@@ -38,6 +41,17 @@ IMAGE_SIZES = {
     "横幅": ("1536x1024", 1152, 768),
     "竖幅": ("1024x1536", 768, 1152),
 }
+BAILIAN = "阿里云百炼"
+BAILIAN_BASE_URL = "https://dashscope.aliyuncs.com"
+BAILIAN_IMAGE_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
+
+
+def painting_model(mode, options):
+    if mode == BAILIAN:
+        return options.get("bailian_model", "").strip() or "wan2.7-image"
+    if mode == "OpenAI 兼容":
+        return options.get("model", "").strip() or "gpt-image-1"
+    return ""
 
 
 async def write_rendered(path, render, *args):
@@ -106,8 +120,13 @@ class Media:
         return fallback
 
     async def remote(self, work, path, mode, options):
-        base = options.get("base_url", "").strip().rstrip("/")
-        if urlparse(base).scheme not in ("http", "https"):
+        is_bailian = work.kind == "paint" and mode == BAILIAN
+        base_key = "bailian_base_url" if is_bailian else "base_url"
+        base = options.get(base_key, "").strip().rstrip("/")
+        if is_bailian and not base:
+            base = BAILIAN_BASE_URL
+        address = urlparse(base)
+        if address.scheme not in ("http", "https") or not address.hostname:
             raise StudioError("请在插件设置填写媒体服务的 HTTP 地址。")
         timeout = options.get("timeout_seconds", 180)
         async with asyncio.timeout(max(5, timeout)):
@@ -125,6 +144,8 @@ class Media:
 
     async def image(self, session, base, mode, options, brief):
         size, width, height = IMAGE_SIZES.get(options.get("shape"), IMAGE_SIZES["方形"])
+        if mode == BAILIAN:
+            return await self.bailian_image(session, base, options, brief, size)
         key = options.get("api_key", "").strip()
         if mode == "Stable Diffusion WebUI":
             if ":" in key:
@@ -147,17 +168,56 @@ class Media:
             return base64.b64decode(result["images"][0].rsplit(",", 1)[-1])
         if mode != "OpenAI 兼容":
             raise StudioError("请选择可用的绘画后端。")
-        model = options.get("model", "").strip() or "gpt-image-1"
         result = await request_json(
             session,
             base + "/images/generations",
-            {"prompt": brief, "model": model, "size": size, "n": 1},
+            {
+                "prompt": brief,
+                "model": painting_model(mode, options),
+                "size": size,
+                "n": 1,
+            },
             headers=auth_header(key),
         )
         image = result["data"][0]
         if image.get("b64_json"):
             return base64.b64decode(image["b64_json"])
         return await download(session, image["url"])
+
+    async def bailian_image(self, session, base, options, brief, size):
+        key = options.get("bailian_api_key", "").strip() or os.getenv(
+            "DASHSCOPE_API_KEY", ""
+        ).strip()
+        if not key:
+            raise StudioError("请在绘画设置填写百炼 API Key，或设置 DASHSCOPE_API_KEY。")
+        address = urlparse(base)
+        if (
+            address.path not in ("", "/api/v1", BAILIAN_IMAGE_PATH)
+            or address.params
+            or address.query
+            or address.fragment
+        ):
+            raise StudioError("请填写百炼接入域名或 DashScope 原生文生图接口地址。")
+        endpoint = address._replace(path=BAILIAN_IMAGE_PATH).geturl()
+        result = await request_json(
+            session,
+            endpoint,
+            {
+                "model": painting_model(BAILIAN, options),
+                "input": {"messages": [{"role": "user", "content": [{"text": brief}]}]},
+                "parameters": {"size": size.replace("x", "*"), "n": 1},
+            },
+            headers=auth_header(key),
+            service=BAILIAN,
+        )
+        if result.get("code"):
+            raise StudioError("百炼绘画请求失败。请检查接入地址、模型权限和百炼控制台。")
+        for choice in (result.get("output") or {}).get("choices") or []:
+            for item in (choice.get("message") or {}).get("content") or []:
+                url = item.get("image")
+                if isinstance(url, str) and url.startswith(("https://", "http://")):
+                    return await download(session, url)
+        raise StudioError("阿里云百炼没有返回可下载的图片。")
 
     async def music(self, session, base, options, work):
         headers = auth_header(options.get("api_key", "").strip())

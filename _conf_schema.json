@@ -96,17 +96,18 @@
   "painting": {
     "type": "object",
     "description": "绘画",
-    "hint": "本地插画直接可用；精细主体、写真或复杂画面可选择 Stable Diffusion WebUI 或 OpenAI 兼容服务。",
+    "hint": "选择实际出图的后端。插画的构图和提示词由「写作与人格」中的创作模型生成。",
     "items": {
       "backend": {
         "type": "string",
         "description": "绘画后端",
         "default": "本地",
-        "hint": "本地生成构图和色彩插画。外接模型使用下方服务地址。",
+        "hint": "默认使用本地插画。使用通义万相或千问图像时，选择「阿里云百炼」。",
         "options": [
           "本地",
           "Stable Diffusion WebUI",
-          "OpenAI 兼容"
+          "OpenAI 兼容",
+          "阿里云百炼"
         ]
       },
       "shape": {
@@ -122,15 +123,15 @@
       },
       "base_url": {
         "type": "string",
-        "description": "绘画服务地址",
+        "description": "WebUI / OpenAI 兼容地址",
         "default": "",
         "hint": "Stable Diffusion WebUI 填 http://127.0.0.1:7860；OpenAI 兼容地址通常含 /v1。Docker 中填 AstrBot 能访问的地址。"
       },
       "api_key": {
         "type": "string",
-        "description": "绘画密钥",
+        "description": "WebUI / OpenAI 兼容密钥",
         "default": "",
-        "hint": "OpenAI 兼容用 API Key；带 --api-auth 的 Stable Diffusion WebUI 填 用户名:密码。可留空。",
+        "hint": "OpenAI 兼容用 API Key；带 --api-auth 的 Stable Diffusion WebUI 填 用户名:密码。服务无需鉴权时可留空。",
         "secret": true
       },
       "model": {
@@ -140,6 +141,34 @@
         "hint": "留空使用 gpt-image-1；Stable Diffusion WebUI 使用其当前加载的模型。",
         "condition": {
           "backend": "OpenAI 兼容"
+        }
+      },
+      "bailian_model": {
+        "type": "string",
+        "description": "百炼文生图模型",
+        "default": "wan2.7-image",
+        "hint": "留空也使用 wan2.7-image。可填写 wan2.7-image-pro、qwen-image-3.0 或 qwen-image-3.0-pro，需在接入地域可用。",
+        "condition": {
+          "backend": "阿里云百炼"
+        }
+      },
+      "bailian_api_key": {
+        "type": "string",
+        "description": "百炼 API Key",
+        "default": "",
+        "hint": "填写与接入地域对应的 API Key。留空时读取 AstrBot 进程的 DASHSCOPE_API_KEY。",
+        "secret": true,
+        "condition": {
+          "backend": "阿里云百炼"
+        }
+      },
+      "bailian_base_url": {
+        "type": "string",
+        "description": "百炼接入地址",
+        "default": "",
+        "hint": "留空使用北京公共域名 https://dashscope.aliyuncs.com。也可填写控制台提供的业务空间专属域名或完整的 DashScope 原生文生图接口地址。",
+        "condition": {
+          "backend": "阿里云百炼"
         }
       },
       "negative_prompt": {

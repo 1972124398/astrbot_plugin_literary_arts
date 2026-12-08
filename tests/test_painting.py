@@ -16,6 +16,35 @@ from astrbot_plugin_literary_arts.works import Work
 
 
 class Painting(unittest.IsolatedAsyncioTestCase):
+    async def test_token_plan_compatible_base_reaches_native_image_endpoint(self):
+        options = {
+            "bailian_api_key": "test-token-plan",
+            "bailian_model": "qwen-image-3.0-pro",
+        }
+        message = {"content": [{"image": "https://example.test/art"}]}
+        response = {"output": {"choices": [{"message": message}]}}
+        studio = media.Media({}, Path("."))
+        for host in sorted(media.TOKEN_PLAN_HOSTS):
+            with (
+                self.subTest(host=host),
+                patch.object(media, "request_json", return_value=response) as request,
+                patch.object(media, "download", return_value=b"image") as download,
+            ):
+                session = object()
+                base = f"https://{host}/compatible-mode/v1"
+                result = await studio.bailian_image(
+                    session, base, options, "插画", "1024x1024"
+                )
+                _, endpoint, payload = request.await_args.args
+                self.assertEqual(endpoint, f"https://{host}{media.BAILIAN_IMAGE_PATH}")
+                self.assertEqual(payload["model"], "qwen-image-3.0-pro")
+                self.assertEqual(
+                    request.await_args.kwargs["headers"],
+                    {"Authorization": "Bearer test-token-plan"},
+                )
+                download.assert_awaited_once_with(session, "https://example.test/art")
+                self.assertEqual(result, b"image")
+
     async def test_bailian_saves_png_with_selected_model_and_shape(self):
         pixels = io.BytesIO()
         Image.new("RGB", (3, 2), "orange").save(pixels, format="PNG")

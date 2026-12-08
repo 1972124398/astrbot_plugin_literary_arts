@@ -166,7 +166,7 @@
         "type": "string",
         "description": "百炼接入地址",
         "default": "",
-        "hint": "留空使用北京公共域名 https://dashscope.aliyuncs.com。也可填写控制台提供的业务空间专属域名或完整的 DashScope 原生文生图接口地址。",
+        "hint": "支持百炼接入域名、原生文生图接口地址及 Token Plan 的 /compatible-mode/v1 接入地址。留空使用北京公共域名 https://dashscope.aliyuncs.com。",
         "condition": {
           "backend": "阿里云百炼"
         }

@@ -44,6 +44,10 @@ IMAGE_SIZES = {
 BAILIAN = "阿里云百炼"
 BAILIAN_BASE_URL = "https://dashscope.aliyuncs.com"
 BAILIAN_IMAGE_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
+TOKEN_PLAN_HOSTS = {
+    "token-plan.cn-beijing.maas.aliyuncs.com",
+    "token-plan.ap-southeast-1.maas.aliyuncs.com",
+}
 
 
 def painting_model(mode, options):
@@ -191,13 +195,19 @@ class Media:
         if not key:
             raise StudioError("请在绘画设置填写百炼 API Key，或设置 DASHSCOPE_API_KEY。")
         address = urlparse(base)
+        token_plan_base = (
+            address.scheme == "https"
+            and address.netloc in TOKEN_PLAN_HOSTS
+            and address.path == "/compatible-mode/v1"
+        )
+        native_base = address.path in ("", "/api/v1", BAILIAN_IMAGE_PATH)
         if (
-            address.path not in ("", "/api/v1", BAILIAN_IMAGE_PATH)
+            not (native_base or token_plan_base)
             or address.params
             or address.query
             or address.fragment
         ):
-            raise StudioError("请填写百炼接入域名或 DashScope 原生文生图接口地址。")
+            raise StudioError("请填写百炼接入域名、Token Plan 接入地址或原生文生图接口地址。")
         endpoint = address._replace(path=BAILIAN_IMAGE_PATH).geturl()
         result = await request_json(
             session,

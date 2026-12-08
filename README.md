@@ -64,6 +64,8 @@ Docker 环境的地址要从 AstrBot 容器内可达。外接服务收到为该�
 2. 默认模型为万相 `wan2.7-image`。可填写 `wan2.7-image-pro`、`qwen-image-3.0` 或 `qwen-image-3.0-pro`。使用千问图像 3.0 或其他地域时，填写百炼控制台给出的业务空间接入域名，如 `https://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com`。API Key 需与接入地域匹配。
 3. 保存设置后发送 `/文艺 画 一盏在海上巡夜的灯`。百炼按所选画幅生成一张图，插件会下载为 PNG 并收入作品簿。联调时可关掉「外接失败时用本地插画」，让命令直接显示失败信息。
 
+使用 Token Plan 时，可直接填写控制台的 `/compatible-mode/v1` 接入地址和套餐 Key。绘画请求会发往同一地域的百炼原生文生图接口。[Token Plan 图像生成](https://help.aliyun.com/zh/model-studio/token-plan-image-generation)
+
 [获取百炼 API Key](https://help.aliyun.com/zh/model-studio/get-api-key) · [万相 2.7 API](https://help.aliyun.com/zh/model-studio/wan-image-generation-and-editing-api-reference) · [千问图像 API](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference)
 
 ## 和其他 AstrBot 插件一起用

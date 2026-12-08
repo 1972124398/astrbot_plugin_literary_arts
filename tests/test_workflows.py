@@ -8,12 +8,48 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from astrbot_plugin_literary_arts.continuity import candidates, reference_image, visual_profile
+from astrbot_plugin_literary_arts.creation import parse_work
 from astrbot_plugin_literary_arts.media import StudioError
 from astrbot_plugin_literary_arts.reading_room import chapter_id, transfer_plan
 from astrbot_plugin_literary_arts.works import Sketchbook, Work
 
 
 class Workflows(unittest.TestCase):
+    def test_recognized_old_picture_can_be_found_and_reused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            book = Sketchbook(Path(directory))
+            picture = Work("whale", "paint", "尾巴翘翘", "", asset="whale.png")
+            path = book.files / picture.asset
+            path.touch()
+            book.save("chat", "persona", "alice", picture, 10)
+            visual = visual_profile(
+                'JSON：{"names":["小鲸鱼"],"style":"蜡笔","tags":["米饭"]}'
+            )
+            self.assertTrue(book.record_visual(picture.id, visual))
+            works = book.references("chat", "persona", "alice")
+            self.assertEqual(candidates(works, "蜡笔", None, matches_only=True), works)
+            ranked = candidates(works, "再画小鲸鱼", None)
+            new = Work("new", "paint", "鲸鱼游泳", "", reference_id=picture.id)
+            self.assertEqual(reference_image(new, None, ranked, book.files), path)
+            new.theme = "给它设计全新形象"
+            self.assertIsNone(reference_image(new, None, ranked, book.files))
+
+    def test_self_stories_have_stable_identity_with_sender_isolation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            book = Sketchbook(Path(directory))
+            story = parse_work(
+                '{"body":"她总爱逗人笑。","profile":{"personality":"俏皮，爱开玩笑"}}',
+                "story", "写你自己的故事", None, "create",
+            )
+            portrait = parse_work("画像", "paint", "画我自己", None, "create")
+            book.save("group", "persona", "alice", story, 10)
+            book.save("group", "persona", "alice", portrait, 10)
+            self.assertEqual(book.references("group", "persona", "alice"), [story, portrait])
+            self.assertEqual(book.references("group", "persona", "bob"), [story])
+            self.assertEqual(candidates([story], "画你自己", None), [story])
+            self.assertEqual(candidates([story], "写我自己的故事", None), [])
+
     def test_draft_requires_owner_until_confirmed_and_legacy_stays_shared(self):
         with tempfile.TemporaryDirectory() as directory:
             book = Sketchbook(Path(directory))

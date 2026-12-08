@@ -2,10 +2,16 @@
 
 import asyncio
 import json
-import re
 from dataclasses import dataclass
 from uuid import uuid4
 
+from .continuity import (
+    VISION_PROMPT,
+    draft_profile,
+    json_object,
+    reference_context,
+    visual_profile,
+)
 from .media import StudioError
 from .prompts import DIRECTIONS, LABELS, SYSTEM
 from .works import Work
@@ -89,31 +95,18 @@ async def resolve_voice(context, event, use_history):
 
 
 def parse_work(text, kind, theme, previous, action):
-    stripped = text.strip()
-    parsed = None
-    try:
-        if stripped.startswith("```"):
-            stripped = re.sub(
-                r"^```(?:json)?\s*|\s*```$", "", stripped, flags=re.IGNORECASE
-            )
-        parsed = json.loads(stripped)
-    except ValueError:
-        start = stripped.find("{")
-        if start >= 0:
-            try:
-                parsed, _ = json.JSONDecoder().raw_decode(stripped[start:])
-            except ValueError:
-                pass
+    decoded = json_object(text)
+    parsed = decoded or {}
 
     def field(key):
-        value = parsed.get(key) if isinstance(parsed, dict) else None
+        value = parsed.get(key)
         return value.strip() if isinstance(value, str) else ""
 
     media = kind in {"paint", "music"}
-    body = field("body") if isinstance(parsed, dict) else text.strip()
+    body = field("body") if decoded is not None else text.strip()
     if not body and not media:
         raise StudioError("这次只有空稿，换个写法再试一次吧。")
-    direction = parsed.get("direction") if isinstance(parsed, dict) else None
+    direction = parsed.get("direction")
     chapter = 0
     if kind == "novel":
         chapter = (
@@ -135,12 +128,34 @@ def parse_work(text, kind, theme, previous, action):
         previous.id if previous else "",
         chapter,
         direction=direction if isinstance(direction, dict) else {},
+        theme=theme[:650],
+        profile=draft_profile(parsed.get("profile"), theme, previous, action),
+        reference_id=field("reference_id")[:10],
     )
 
 
 class Creator:
     def __init__(self, context, config, media):
         self.context, self.config, self.media = context, config, media
+
+    async def recognize(self, origin, work, path):
+        provider_id = self.config.get("library", {}).get("vision_provider_id") or (
+            await self.context.get_current_chat_provider_id(origin)
+        )
+        if not provider_id:
+            return {}
+        provider = self.context.get_provider_by_id(provider_id)
+        modalities = getattr(provider, "provider_config", {}).get("modalities")
+        if modalities and "image" not in modalities:
+            return {}
+        async with asyncio.timeout(25):
+            result = await self.context.llm_generate(
+                chat_provider_id=provider_id,
+                system_prompt=VISION_PROMPT,
+                prompt=json.dumps({"作品题名": work.title}, ensure_ascii=False),
+                image_urls=[str(path)],
+            )
+        return visual_profile(getattr(result, "completion_text", ""))
 
     async def draft(
         self,
@@ -153,6 +168,7 @@ class Creator:
         action,
         *,
         length_override=None,
+        references=(),
     ):
         settings = self.config.get("writing", {})
         provider_id = settings.get(
@@ -191,6 +207,8 @@ class Creator:
         }
         if previous:
             data["前作"] = previous.continuity()
+        if references:
+            data["存档参考候选"] = [reference_context(work) for work in references]
         system = SYSTEM + "\n" + DIRECTIONS[kind]
         if voice.prompt:
             system += "\n创作者沿用的人格设定：\n" + voice.prompt
@@ -203,4 +221,7 @@ class Creator:
         raw = getattr(result, "completion_text", "") or ""
         if not raw.strip():
             raise StudioError("这次没收到作品。再试一次，或在设置里选个创作模型吧。")
-        return parse_work(raw, kind, theme, previous, action)
+        work = parse_work(raw, kind, theme, previous, action)
+        if not any(item.id == work.reference_id for item in references):
+            work.reference_id = ""
+        return work

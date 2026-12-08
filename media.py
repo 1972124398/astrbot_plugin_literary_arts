@@ -4,10 +4,12 @@ import asyncio
 import base64
 import json
 import os
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
 
 import aiohttp
+from PIL import Image
 
 from .studio import paint, save_image, synthesize
 
@@ -16,12 +18,18 @@ class StudioError(Exception):
     """A short problem that can be shown in chat."""
 
 
+class MediaHTTPError(StudioError):
+    def __init__(self, service, status):
+        super().__init__(f"{service}返回 HTTP {status}。")
+        self.status = status
+
+
 async def request_json(
     session, url, payload, *, headers=None, auth=None, service="媒体服务"
 ):
     async with session.post(url, json=payload, headers=headers, auth=auth) as response:
         if response.status >= 400:
-            raise StudioError(f"{service}返回 HTTP {response.status}。")
+            raise MediaHTTPError(service, response.status)
         return await response.json(content_type=None)
 
 
@@ -48,6 +56,17 @@ TOKEN_PLAN_HOSTS = {
     "token-plan.cn-beijing.maas.aliyuncs.com",
     "token-plan.ap-southeast-1.maas.aliyuncs.com",
 }
+BAILIAN_REFERENCE_MODELS = {
+    "wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0", "qwen-image-3.0-pro",
+    "qwen-image-2.0", "qwen-image-2.0-pro",
+}
+
+
+def encode_reference(path):
+    with Image.open(path) as original, BytesIO() as buffer:
+        original.thumbnail((1200, 1200))
+        original.convert("RGB").save(buffer, "JPEG", quality=90)
+        return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def painting_model(mode, options):
@@ -74,7 +93,7 @@ class Media:
         self.config = config
         self.directory = directory
 
-    async def render(self, work):
+    async def render(self, work, *, reference=None):
         is_picture = work.kind == "paint"
         options = self.config.get("painting" if is_picture else "music", {})
         mode = options.get("backend", "本地")
@@ -83,7 +102,7 @@ class Media:
         fallback = False
         if mode != "本地":
             try:
-                await self.remote(work, path, mode, options)
+                await self.remote(work, path, mode, options, reference=reference)
             except (
                 StudioError,
                 aiohttp.ClientError,
@@ -123,7 +142,7 @@ class Media:
         work.asset = path.name
         return fallback
 
-    async def remote(self, work, path, mode, options):
+    async def remote(self, work, path, mode, options, *, reference=None):
         is_bailian = work.kind == "paint" and mode == BAILIAN
         base_key = "bailian_base_url" if is_bailian else "base_url"
         base = options.get(base_key, "").strip().rstrip("/")
@@ -138,7 +157,9 @@ class Media:
                 timeout=aiohttp.ClientTimeout(total=None, sock_connect=15)
             ) as session:
                 if work.kind == "paint":
-                    raw = await self.image(session, base, mode, options, work.brief)
+                    raw = await self.image(
+                        session, base, mode, options, work.brief, reference=reference
+                    )
                     await write_rendered(path, save_image, path, raw)
                 else:
                     raw = await self.music(session, base, options, work)
@@ -146,9 +167,19 @@ class Media:
                         raise StudioError("ACE-Step 没有返回 WAV 音频。")
                     await write_rendered(path, path.write_bytes, raw)
 
-    async def image(self, session, base, mode, options, brief):
+    async def image(self, session, base, mode, options, brief, *, reference=None):
         size, width, height = IMAGE_SIZES.get(options.get("shape"), IMAGE_SIZES["方形"])
         if mode == BAILIAN:
+            if reference and painting_model(mode, options) in BAILIAN_REFERENCE_MODELS:
+                try:
+                    return await self.bailian_image(
+                        session, base, options, brief, size, reference=reference
+                    )
+                except OSError:
+                    pass  # The reference file may have been removed during rendering.
+                except MediaHTTPError as error:
+                    if error.status not in {400, 422}:
+                        raise
             return await self.bailian_image(session, base, options, brief, size)
         key = options.get("api_key", "").strip()
         if mode == "Stable Diffusion WebUI":
@@ -188,7 +219,7 @@ class Media:
             return base64.b64decode(image["b64_json"])
         return await download(session, image["url"])
 
-    async def bailian_image(self, session, base, options, brief, size):
+    async def bailian_image(self, session, base, options, brief, size, *, reference=None):
         key = options.get("bailian_api_key", "").strip() or os.getenv(
             "DASHSCOPE_API_KEY", ""
         ).strip()
@@ -209,12 +240,19 @@ class Media:
         ):
             raise StudioError("请填写百炼接入域名、Token Plan 接入地址或原生文生图接口地址。")
         endpoint = address._replace(path=BAILIAN_IMAGE_PATH).geturl()
+        model = painting_model(BAILIAN, options)
+        content = [{"text": brief}]
+        if reference and model in BAILIAN_REFERENCE_MODELS:
+            content = [
+                {"image": await asyncio.to_thread(encode_reference, reference)},
+                {"text": "参考图用于保持同一主体的外观或指定画风。场景和动作按本次要求。\n" + brief},
+            ]
         result = await request_json(
             session,
             endpoint,
             {
-                "model": painting_model(BAILIAN, options),
-                "input": {"messages": [{"role": "user", "content": [{"text": brief}]}]},
+                "model": model,
+                "input": {"messages": [{"role": "user", "content": content}]},
                 "parameters": {"size": size.replace("x", "*"), "n": 1},
             },
             headers=auth_header(key),

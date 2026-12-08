@@ -16,6 +16,7 @@ from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.star.session_plugin_manager import SessionPluginManager
 
 from .companions import NAME, Companions, genuine_message
+from .continuity import candidates, picture_path, reference_image
 from .creation import Creator, Voice, resolve_voice
 from .media import Media, StudioError, painting_model
 from .prompts import ALIASES, IDEAS, LABELS
@@ -23,11 +24,13 @@ from .reading_room import transfer
 from .works import Sketchbook, Work, conversation_key
 
 TOOL = "literary_arts_studio"
+PICTURE_SENT = "已发送图片。图片已经是答复，无需另发绘画完成通知、画名或编号。"
 ACTION = {
     "续写": "continue",
     "改稿": "revise",
     "共创": "coauthor",
     "作品": "list",
+    "归档": "index",
     "重发": "show",
     "朗读": "read",
     "导出": "export",
@@ -90,6 +93,35 @@ class LiteraryArts(Star):
         self.link = Companions(context, config)
         self.creator = Creator(context, config, Media(config, self.book.files))
         self.drafting = set()
+        self.indexing = {}
+
+    async def terminate(self):
+        tasks = tuple(self.indexing.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def index_picture(self, origin, work):
+        if not self.config.get("library", {}).get("recognize_pictures", True):
+            return None
+        path = picture_path(self.book.files, work)
+        if work.visual or not path:
+            return None
+        if work.id not in self.indexing:
+            task = self.indexing[work.id] = asyncio.create_task(
+                self.recognize_picture(origin, work, path)
+            )
+            task.add_done_callback(lambda _: self.indexing.pop(work.id, None))
+        return self.indexing[work.id]
+
+    async def recognize_picture(self, origin, work, path):
+        try:
+            visual = await self.creator.recognize(origin, work, path)
+            if visual and self.book.record_visual(work.id, visual):
+                return visual
+        except Exception as error:  # noqa: BLE001
+            logger.warning("Literary Arts picture indexing failed (%s)", type(error).__name__)
+        return {}
 
     async def available(self, event):
         if not self.config.get("enabled", True) or not genuine_message(event):
@@ -170,6 +202,7 @@ class LiteraryArts(Star):
                 None,
                 "create",
                 length_override="写短短几行或一小段，约 60 至 140 个中文字",
+                references=candidates(self.book.references(scope, voice.id, None), theme, None),
             )
             if not self.config.get("writing", {}).get("author_asides", True):
                 work.aside = ""
@@ -218,6 +251,7 @@ class LiteraryArts(Star):
             "/文艺 续写 [编号] 下一章换个视角 ｜ /文艺 改稿 [编号] 更俏皮一点\n"
             "/文艺 共创 有人在月亮背面敲门 ｜ /文艺 盲盒 ｜ /文艺 灵感\n"
             "/文艺 作品 ｜ /文艺 重发/朗读/导出 [编号] ｜ /文艺 删除 编号\n"
+            "/文艺 作品 [关键词] ｜ /文艺 归档 [画作编号]\n"
             "/文艺 小屋 [编号] ｜ /文艺 改编 ｜ /文艺 听后续写 ｜ /文艺 表情画\n"
             "/文艺 状态 查看同伴与媒体后端\n"
             "也可以直接说「给我写首诗」「把刚才的故事再接一段」。"
@@ -240,7 +274,7 @@ class LiteraryArts(Star):
             if possible and re.fullmatch(r"#?[0-9a-fA-F]{10}|最近|latest", possible[0]):
                 reference = possible[0]
                 text = possible[1] if len(possible) > 1 else ""
-        elif action in {"show", "read", "export", "delete", "room", "room_replace"}:
+        elif action in {"list", "show", "read", "export", "delete", "room", "room_replace", "index"}:
             reference, text = text, ""
         result = await self.run(event, action, kind, text, reference, command=True)
         if result:
@@ -294,7 +328,8 @@ class LiteraryArts(Star):
             TextPart(
                 text=marker + "\n"
                 f"用户明确想动手创作、改稿或回看作品时，可以使用 {TOOL}，当前新作类型：{labels}。"
-                "工具会把作品本身发给对方。看到发送成功回执，接话时无需复述正文或再发一遍附件。"
+                "工具会把作品本身发给对方。绘画成功后图片本身就是答复，省略完工通知、画名、编号和后端。"
+                "传入题目时保留人物是谁，例如把用户说的‘画你自己’传作‘画你自己’，不要只传画面描述。"
                 "普通的作品讨论、引用他人文字、内部报告继续照常聊天。"
                 + recent_hint
                 + "\n</literary_arts>"
@@ -415,6 +450,7 @@ class LiteraryArts(Star):
                 "read",
                 "export",
                 "delete",
+                "index",
             }:
                 return self.help()
             scope = self.link.origin_scope(event)
@@ -432,12 +468,16 @@ class LiteraryArts(Star):
                     command,
                     source=source,
                 )
-                return (
-                    None if command else f"已发送 {titled(work)}，作品编号 #{work.id}。"
+                if command:
+                    return None
+                return PICTURE_SENT if work.kind == "paint" else (
+                    f"已发送 {titled(work)}，作品编号 #{work.id}。"
                 )
             result = await self.archive(
                 event, scope, voice, action, reference.strip(), command=command
             )
+            if result == PICTURE_SENT and command:
+                return None
             if result:
                 return result
             return None if command else "已发送这份作品。"
@@ -509,13 +549,32 @@ class LiteraryArts(Star):
             background = self.link.background(
                 peers, origin, voice.id, sender, bool(event.get_group_id())
             )
+            works = self.book.references(scope, voice.id, sender)
+            # Index one older picture lazily. Explicit references take priority.
+            legacy = previous if previous and previous.kind == "paint" else next(
+                (item for item in reversed(works)
+                 if item.kind == "paint" and not item.visual and item.id in self.indexing),
+                None,
+            )
+            if not legacy and kind == "paint":
+                legacy = next(
+                    (item for item in reversed(works) if item.kind == "paint" and not item.visual),
+                    None,
+                )
+            if legacy and (task := self.index_picture(origin, legacy)):
+                legacy.visual = await asyncio.shield(task)
+            references = candidates(works, theme, previous)
             work = await self.creator.draft(
-                origin, voice, background | source, kind, theme, previous, action
+                origin, voice, background | source, kind, theme, previous, action,
+                references=references,
             )
             work.delivered = False
             fallback = False
             try:
-                if kind in {"paint", "music"}:
+                if kind == "paint":
+                    reference = reference_image(work, previous, references, self.book.files)
+                    fallback = await self.creator.media.render(work, reference=reference)
+                elif kind == "music":
                     fallback = await self.creator.media.render(work)
                 self.save_work(scope, voice.id, sender, work)
             except BaseException:
@@ -524,6 +583,8 @@ class LiteraryArts(Star):
             await self.show(event, work, fallback=fallback)
             self.mark_delivery(event, work.kind)
             self.confirm_work(event, work, voice, peers, command=command)
+            if kind == "paint":
+                self.index_picture(origin, work)
 
             return work
 
@@ -574,6 +635,11 @@ class LiteraryArts(Star):
         path = self.book.files / work.asset if work.asset else None
         if path and not path.is_file():
             raise StudioError("这份作品的附件已不在作品簿里。")
+        if work.kind == "paint":
+            if not path:
+                raise StudioError("这份作品的附件已不在作品簿里。")
+            await self.send_asset(event, Image.fromFileSystem(str(path)), path)
+            return
         meta = (
             f"〔{LABELS[work.kind]} · #{work.id}"
             + (f" · {work.medium}" if work.medium else "")
@@ -599,9 +665,7 @@ class LiteraryArts(Star):
         for text in chunks(formatted, limit):
             await self.send_text(event, text)
         if path:
-            if work.kind == "paint":
-                component = Image.fromFileSystem(str(path))
-            elif (
+            if (
                 self.config.get("music", {}).get("delivery", "音频") == "文件"
                 and event.get_platform_name() != "wechat_native"
             ):
@@ -614,11 +678,21 @@ class LiteraryArts(Star):
         persona_id = voice.id
         sender = event.get_sender_id()
         if action == "list":
-            works = self.book.recent(scope, persona_id, viewer=sender)
+            if reference:
+                works = candidates(
+                    self.book.references(scope, persona_id, sender), reference, None,
+                    matches_only=True,
+                )[:8]
+                if not works:
+                    return "没有找到这个关键词对应的已送达作品。"
+            else:
+                works = self.book.recent(scope, persona_id, viewer=sender)
             if not works:
                 return "作品簿还是空的。丢给我一个题目，或者抽一份 /文艺 盲盒。"
             return "最近的作品\n" + "\n".join(
                 f"#{work.id}  {titled(work)} · {LABELS[work.kind]}"
+                + (f" · {work.medium}" if work.kind == "paint" and work.medium else "")
+                + (" · " + "、".join(work.visual["names"][:3]) if work.visual.get("names") else "")
                 + (" · 待重发" if not work.delivered else "")
                 for work in works
             )
@@ -631,9 +705,21 @@ class LiteraryArts(Star):
         work = self.book.find(scope, persona_id, reference, viewer=sender)
         if not work:
             return "作品簿里找不到这一份。用 /文艺 作品 看看吧。"
+        if action == "index":
+            if work.kind != "paint":
+                return "图片识别用于画作，请指定一个绘画作品编号。"
+            task = self.index_picture(event.unified_msg_origin, work)
+            visual = work.visual or (await asyncio.shield(task) if task else {})
+            if not visual:
+                return "这幅画暂时无法识别。请检查附件和作品簿里的图片识别模型。"
+            return "\n".join(filter(None, (
+                titled(work), "、".join(visual["names"]), visual["appearance"], visual["style"],
+            )))
         if action == "show":
             await self.show(event, work)
             self.mark_delivery(event, work.kind)
+            if work.kind == "paint":
+                self.index_picture(event.unified_msg_origin, work)
         elif action == "read":
             origin = event.unified_msg_origin
             peers = await self.link.peers(origin)
@@ -646,7 +732,7 @@ class LiteraryArts(Star):
         if not work.delivered:
             peers = await self.link.peers(event.unified_msg_origin)
             self.confirm_work(event, work, voice, peers, command=command)
-        return None
+        return PICTURE_SENT if action == "show" and work.kind == "paint" else None
 
     async def export(self, event, work):
         if event.get_platform_name() == "wechat_native":

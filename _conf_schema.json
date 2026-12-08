@@ -209,7 +209,7 @@
         "type": "bool",
         "description": "外接失败时用本地插画",
         "default": true,
-        "hint": "使用同一份构图和配色继续生成，并在聊天里标明。"
+        "hint": "使用同一份构图和配色继续生成，本地插画后端记录在作品簿。"
       }
     }
   },
@@ -380,6 +380,20 @@
         "default": true,
         "description": "聊天谈到创作时提示作品编号",
         "hint": "限当前会话与人格。聊天模型可根据已有作品题名和编号选对原稿。"
+      },
+      "recognize_pictures": {
+        "type": "bool",
+        "description": "识别并整理完成的画作",
+        "default": true,
+        "hint": "把已存的画作交给视觉模型，识别主体、外观与风格。后续可用这些记录保持一致。"
+      },
+      "vision_provider_id": {
+        "type": "string",
+        "description": "图片识别模型",
+        "default": "",
+        "hint": "留空跟随当前会话的聊天模型。所选模型需要支持图片输入。",
+        "_special": "select_provider",
+        "condition": {"recognize_pictures": true}
       }
     }
   },

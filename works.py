@@ -40,12 +40,18 @@ class Work:
     delivery_mode: str = "requested"
     delivered: bool = True
     direction: dict = field(default_factory=dict)
+    theme: str = ""
+    profile: dict = field(default_factory=dict)
+    visual: dict = field(default_factory=dict)
+    reference_id: str = ""
 
     def continuity(self) -> dict:
         return self.title_context() | {
             "设定与前情": self.summary,
             "最近的正文或原稿": self.body,
             "创作方案": self.direction,
+            "角色设定": self.profile,
+            "成图识别": self.visual,
         }
 
     def title_context(self) -> dict:
@@ -140,6 +146,26 @@ class Sketchbook:
                 (scope, persona, reference.lstrip("#").lower(), viewer or None),
             ).fetchone()
         return self.decode(row[0]) if row else None
+
+    def references(self, scope: str, persona: str, viewer: str | None) -> list[Work]:
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute(
+                """SELECT content FROM works WHERE scope = ? AND persona = ?
+                   AND COALESCE(json_extract(content, '$.delivered'), 1) = 1
+                   AND (owner = ? OR json_extract(content, '$.profile.subject') IS NOT 'user-self')
+                   ORDER BY seq""",
+                (scope, persona, viewer),
+            ).fetchall()
+        return [self.decode(content) for (content,) in rows]
+
+    def record_visual(self, identifier: str, visual: dict) -> bool:
+        with closing(sqlite3.connect(self.db)) as db, db:
+            updated = db.execute(
+                """UPDATE works SET content = json_set(content, '$.visual', json(?))
+                   WHERE id = ? AND json_extract(content, '$.kind') = 'paint'""",
+                (json.dumps(visual, ensure_ascii=False), identifier),
+            )
+            return bool(updated.rowcount)
 
     def reading_chain(
         self, scope: str, persona: str, work: Work, *, viewer: str | None = None

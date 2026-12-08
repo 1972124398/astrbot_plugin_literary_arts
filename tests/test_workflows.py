@@ -11,11 +11,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from astrbot_plugin_literary_arts.continuity import candidates, reference_image, visual_profile
 from astrbot_plugin_literary_arts.creation import parse_work
 from astrbot_plugin_literary_arts.media import StudioError
+from astrbot_plugin_literary_arts.play_bridge import export_for_room, list_for_room, save_from_room
 from astrbot_plugin_literary_arts.reading_room import chapter_id, transfer_plan
 from astrbot_plugin_literary_arts.works import Sketchbook, Work
 
 
 class Workflows(unittest.TestCase):
+    def test_saved_room_chapters_are_private_serial_and_append_without_duplicates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            book = Sketchbook(Path(directory))
+            story = {"id": "room-123", "premise": "雨夜的车站。", "chapters": [
+                {"title": "来信", "text": "第一章原文。"}, {"title": "回信", "text": "第二章原文。"}]}
+            first = save_from_room(book, "chat", "persona", "alice", story, 10)
+            self.assertEqual(first["added"], 2)
+            self.assertEqual(save_from_room(book, "chat", "persona", "alice", story, 10)["added"], 0)
+            self.assertEqual(list_for_room(book, "chat", "persona", "bob"), [])
+            self.assertEqual(list_for_room(book, "chat", "other-persona", "alice"), [])
+            self.assertEqual(list_for_room(book, "chat", "persona", "alice")[0]["id"], first["id"])
+            self.assertEqual([chapter["body"] for chapter in export_for_room(book, "chat", "persona", "alice", first["id"])],
+                             ["第一章原文。", "第二章原文。"])
+            story["chapters"].append({"title": "回家", "text": "新的一章。"})
+            latest = save_from_room(book, "chat", "persona", "alice", story, 10)
+            self.assertEqual(latest["added"], 1)
+            self.assertEqual(len(book.recent("chat", "persona", viewer="alice")), 3)
+            self.assertEqual(list_for_room(book, "chat", "persona", "alice")[0]["chapter"], 3)
+
     def test_recognized_old_picture_can_be_found_and_reused(self):
         with tempfile.TemporaryDirectory() as directory:
             book = Sketchbook(Path(directory))

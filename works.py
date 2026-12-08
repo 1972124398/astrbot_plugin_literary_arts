@@ -44,6 +44,7 @@ class Work:
     profile: dict = field(default_factory=dict)
     visual: dict = field(default_factory=dict)
     reference_id: str = ""
+    chapter_title: str = ""
 
     def continuity(self) -> dict:
         return self.title_context() | {
@@ -89,19 +90,22 @@ class Sketchbook:
         )
 
     def save(self, scope: str, persona: str, owner: str, work: Work, keep: int):
+        return bool(self.save_many(scope, persona, owner, [work], keep))
+
+    def save_many(self, scope: str, persona: str, owner: str, works: list[Work], keep: int):
         with closing(sqlite3.connect(self.db)) as db, db:
-            inserted = db.execute(
+            inserted = db.executemany(
                 "INSERT OR IGNORE INTO works (id, scope, persona, owner, content) VALUES (?, ?, ?, ?, ?)",
-                (
+                [(
                     work.id,
                     scope,
                     persona,
                     owner,
                     json.dumps(asdict(work), ensure_ascii=False),
-                ),
-            )
-            if not inserted.rowcount:
-                return False
+                ) for work in works],
+            ).rowcount
+            if not inserted:
+                return 0
             expired = db.execute(
                 """SELECT id, content FROM works WHERE scope = ? AND persona = ?
                    ORDER BY seq DESC LIMIT -1 OFFSET ?""",
@@ -112,7 +116,7 @@ class Sketchbook:
             )
         for _, content in expired:
             self.discard_files(self.decode(content))
-        return True
+        return inserted
 
     def confirm(self, identifier: str) -> bool:
         with closing(sqlite3.connect(self.db)) as db, db:

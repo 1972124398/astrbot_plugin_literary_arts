@@ -154,10 +154,13 @@ class Companions:
     def source(self, peers, event, action, theme):
         play = peers.get("play_together") if self.options.get("play", True) else None
         if action == "adapt_game":
+            interactive = self.read(play, "companion_interactive_story", event.unified_msg_origin, event.get_sender_id())
+            if self.options.get("play", True) and interactive.get("chapters"):
+                return {"互动故事": interactive}
             lines = self.story_background(play, event)
             if not lines:
                 raise StudioError(
-                    "没找到你在「陪它玩」接过的故事。先接几句，再来一起改编吧。"
+                    "没找到你在「陪它玩」写过的故事。可以先接几句，或完成一章互动故事。"
                 )
             return {
                 "接龙原句": [

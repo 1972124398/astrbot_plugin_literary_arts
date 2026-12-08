@@ -4,6 +4,7 @@ import asyncio
 import json
 import random
 import re
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 import aiohttp
@@ -20,6 +21,7 @@ from .continuity import candidates, picture_path, reference_image
 from .creation import Creator, Voice, resolve_voice
 from .media import Media, StudioError, painting_model
 from .prompts import ALIASES, IDEAS, LABELS
+from .play_bridge import export_for_room, illustration_bytes, list_for_room, save_from_room
 from .reading_room import transfer
 from .works import Sketchbook, Work, conversation_key
 
@@ -140,6 +142,44 @@ class LiteraryArts(Star):
         return await self.run(
             event, "room", "", "", reference or "最近", command=command
         )
+
+    async def room_companion_allowed(self, origin, sender, switch):
+        options = self.link.options
+        return (bool(sender) and ":FriendMessage:" in origin and self.config.get("enabled", True)
+                and options.get("play", True) and options.get(switch, True)
+                and await self.link.enabled_for(origin, NAME)
+                and "play_together" in await self.link.peers(origin))
+
+    async def companion_room_exchange(self, origin, *, sender, persona, action, reference="", story=None):
+        """Exchange private, explicitly selected works without allocating a new invitation."""
+        switch = "room_archive" if action == "archive" else "room_transfer"
+        if not await self.room_companion_allowed(origin, sender, switch):
+            raise StudioError("这个私聊暂未开放作品簿联动。")
+        scope = conversation_key(origin)
+        if action == "list":
+            return await asyncio.to_thread(list_for_room, self.book, scope, persona, sender)
+        if action == "read":
+            return await asyncio.to_thread(export_for_room, self.book, scope, persona, sender, reference)
+        if action == "archive":
+            keep = self.config.get("library", {}).get("keep", 60)
+            return await asyncio.to_thread(save_from_room, self.book, scope, persona, sender, story, keep)
+        raise StudioError("没有找到这项作品簿操作。")
+
+    async def companion_room_writing(self, origin, sender):
+        if not await self.room_companion_allowed(origin, sender, "room_models"):
+            return {}
+        options = self.config.get("writing", {})
+        return {name: str(options.get(name) or "").strip() for name in ("provider_id", "language", "style")}
+
+    async def companion_room_illustration(self, origin, sender, prompt):
+        if not await self.room_companion_allowed(origin, sender, "room_models") or "paint" not in self.kinds:
+            raise StudioError("这个私聊暂未开放文学艺术配图。")
+        work = Work("chapter", "paint", "小屋插图", "", brief=prompt[:3500],
+                    direction={"layout": "landscape", "seed": prompt[:500]})
+        with TemporaryDirectory(prefix=".play-illustration-", dir=self.book.root) as temp:
+            directory = Path(temp)
+            await Media(self.config, directory).render(work)
+            return await asyncio.to_thread(illustration_bytes, directory / work.asset)
 
     async def companion_idle_options(self, origin, persona):
         """Tell the existing leisure planner which forms it can choose."""
@@ -800,6 +840,14 @@ class LiteraryArts(Star):
                 options.get("play", True) and options.get("room_transfer", True),
                 listening,
                 "请开启陪它玩网页与小说朗读",
+            ),
+            (
+                "play_together",
+                "小屋存入作品簿",
+                options.get("play", True) and options.get("room_archive", True),
+                bool(web and web.available and getattr(web, "literary", None)
+                     and play.config.get("link_literary_arts", True)),
+                "请更新陪它玩并开启作品簿联动",
             ),
             (
                 "self_amusement",

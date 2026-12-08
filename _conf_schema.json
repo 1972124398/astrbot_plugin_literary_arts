@@ -430,7 +430,7 @@
         "type": "bool",
         "description": "接住陪它玩里的游戏与小屋",
         "default": true,
-        "hint": "读取这个会话中自己参与的游戏，支持接龙改编、听后续写和小屋入口。",
+        "hint": "读取自己参与的故事、接龙和角色扮演，支持改编、听后续写和小屋入口。",
         "condition": {
           "enabled": true
         }
@@ -466,11 +466,25 @@
         "type": "bool",
         "default": true,
         "description": "允许私聊作品直送小屋",
-        "hint": "使用陪它玩的小说接口送入正文和连载。重复送入可继续已有进度。",
+        "hint": "可在私聊用命令直送，也可在陪它玩的朗读页选作品。重复送入可继续已有进度。",
         "condition": {
           "enabled": true,
           "play": true
         }
+      },
+      "room_archive": {
+        "type": "bool",
+        "default": true,
+        "description": "允许小屋故事存入私聊作品簿",
+        "hint": "由玩家手动存入当前会话、人格和自己的作品簿。可重发、改稿、续写和导出。",
+        "condition": {"enabled": true, "play": true}
+      },
+      "room_models": {
+        "type": "bool",
+        "default": true,
+        "description": "允许小屋使用创作和绘画设置",
+        "hint": "在陪它玩里显式选用时，沿用这里的创作模型、语言和风格，或使用这里的绘画后端。",
+        "condition": {"enabled": true, "play": true}
       },
       "stickers": {
         "type": "bool",

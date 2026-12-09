@@ -172,13 +172,25 @@ class LiteraryArts(Star):
         return {name: str(options.get(name) or "").strip() for name in ("provider_id", "language", "style")}
 
     async def companion_room_illustration(self, origin, sender, prompt):
+        return await self.render_room_illustration(origin, sender, prompt, allow_fallback=True)
+
+    async def companion_room_puzzle_image(self, origin, sender, prompt):
+        return await self.render_room_illustration(origin, sender, prompt, allow_fallback=False)
+
+    async def render_room_illustration(self, origin, sender, prompt, *, allow_fallback):
         if not await self.room_companion_allowed(origin, sender, "room_models") or "paint" not in self.kinds:
             raise StudioError("这个私聊暂未开放文学艺术配图。")
+        config = self.config
+        if not allow_fallback:
+            options = config.get("painting", {})
+            if options.get("backend") not in {"阿里云百炼", "OpenAI 兼容", "Stable Diffusion WebUI"}:
+                raise StudioError("请为猜成语配置外接生图模型。")
+            config = {**config, "painting": {**options, "fallback": False}}
         work = Work("chapter", "paint", "小屋插图", "", brief=prompt[:3500],
                     direction={"layout": "landscape", "seed": prompt[:500]})
         with TemporaryDirectory(prefix=".play-illustration-", dir=self.book.root) as temp:
             directory = Path(temp)
-            await Media(self.config, directory).render(work)
+            await Media(config, directory).render(work)
             return await asyncio.to_thread(illustration_bytes, directory / work.asset)
 
     async def companion_idle_options(self, origin, persona):

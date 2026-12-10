@@ -138,7 +138,8 @@
         "type": "string",
         "description": "OpenAI 兼容模型",
         "default": "",
-        "hint": "留空使用 gpt-image-1；Stable Diffusion WebUI 使用其当前加载的模型。",
+        "options": [""],
+        "hint": "保存接口地址后，从服务返回的模型或预设中选择。留空使用 gpt-image-1。",
         "condition": {
           "backend": "OpenAI 兼容"
         }
@@ -147,7 +148,8 @@
         "type": "string",
         "description": "百炼文生图模型",
         "default": "wan2.7-image",
-        "hint": "留空也使用 wan2.7-image。可填写 wan2.7-image-pro、qwen-image-3.0 或 qwen-image-3.0-pro，需在接入地域可用。",
+        "options": ["", "wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0", "qwen-image-3.0-pro", "qwen-image-2.0", "qwen-image-2.0-pro"],
+        "hint": "选择接入地域可用的文生图模型。留空使用 wan2.7-image。",
         "condition": {
           "backend": "阿里云百炼"
         }
@@ -272,7 +274,8 @@
         "type": "string",
         "description": "ACE-Step 模型",
         "default": "",
-        "hint": "选填 DiT 模型名，留空使用后端默认模型。",
+        "options": [""],
+        "hint": "保存服务地址后，从 ACE-Step 返回的模型或预设中选择。留空使用服务端默认模型。",
         "condition": {
           "backend": "ACE-Step 1.5"
         }

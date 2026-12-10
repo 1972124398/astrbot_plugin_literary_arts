@@ -20,6 +20,7 @@ from .companions import NAME, Companions, genuine_message
 from .continuity import candidates, picture_path, reference_image
 from .creation import Creator, Voice, resolve_voice
 from .media import Media, StudioError, painting_model
+from .model_options import configure_model_choices
 from .prompts import ALIASES, IDEAS, LABELS
 from .play_bridge import export_for_room, illustration_bytes, list_for_room, save_from_room
 from .reading_room import transfer
@@ -96,6 +97,9 @@ class LiteraryArts(Star):
         self.creator = Creator(context, config, Media(config, self.book.files))
         self.drafting = set()
         self.indexing = {}
+
+    async def initialize(self):
+        await configure_model_choices(self.config)
 
     async def terminate(self):
         tasks = tuple(self.indexing.values())

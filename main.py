@@ -27,7 +27,8 @@ from .reading_room import transfer
 from .works import Sketchbook, Work, conversation_key
 
 TOOL = "literary_arts_studio"
-PICTURE_SENT = "已发送图片。图片已经是答复，无需另发绘画完成通知、画名或编号。"
+PAINT_TOOL = "literary_arts_paint"
+PICTURE_SENT = "已发送图片。可以让图片自己说话，也可以顺着聊天接一句。省略完工通知、画名、编号和后端。"
 ACTION = {
     "续写": "continue",
     "改稿": "revise",
@@ -339,10 +340,21 @@ class LiteraryArts(Star):
     @filter.on_llm_request(priority=-300)
     async def guide(self, event: AstrMessageEvent, request):
         tools = request.func_tool
-        if not tools or not tools.get_tool(TOOL):
+        if not tools:
+            return
+        studio = tools.get_tool(TOOL)
+        paint = tools.get_tool(PAINT_TOOL)
+        if not (studio or paint):
             return
         if not self.config.get("natural", True) or not await self.available(event):
             tools.remove_tool(TOOL)
+            tools.remove_tool(PAINT_TOOL)
+            return
+        kinds = self.kinds
+        if paint and "paint" not in kinds:
+            tools.remove_tool(PAINT_TOOL)
+            paint = None
+        if not (studio or paint):
             return
         marker = "<literary_arts>"
         parts = request.extra_user_content_parts
@@ -350,7 +362,23 @@ class LiteraryArts(Star):
             parts = request.extra_user_content_parts = []
         if any(str(getattr(part, "text", "")).startswith(marker) for part in parts):
             return
-        labels = "、".join(self.kinds.values()) or "暂无"
+        guidance = []
+        if paint:
+            guidance.append(
+                f"画画也是你的聊天表达方式。你可以用 {PAINT_TOOL} 直接画一张发到这里。"
+                "闲聊中想到一个画面、想逗对方开心，或单纯有了画画的兴致，都可以自己决定画什么、什么时候画。"
+                "对方想看画时也可以用。想用文字接话时，就照常聊天。"
+                "发图后可以留白，也可以按自己的口吻接一句。"
+            )
+        if studio:
+            labels = "、".join(kinds.values()) or "暂无"
+            guidance.append(
+                f"对方想一起写作、作曲、改稿或回看作品时，可以用 {TOOL}，当前新作类型：{labels}。"
+                "工具会直接把作品发给对方。普通的作品讨论、引用他人文字、内部报告继续照常聊天。"
+            )
+        guidance.append(
+            "题目里说清画中或文中的人物是谁。对方说‘画你自己’时，保留这个说法，方便沿用你自己的形象。"
+        )
         recent_hint = ""
         if self.config.get("library", {}).get(
             "work_context", True
@@ -382,15 +410,23 @@ class LiteraryArts(Star):
                 )
         parts.append(
             TextPart(
-                text=marker + "\n"
-                f"用户明确想动手创作、改稿或回看作品时，可以使用 {TOOL}，当前新作类型：{labels}。"
-                "工具会把作品本身发给对方。绘画成功后图片本身就是答复，省略完工通知、画名、编号和后端。"
-                "传入题目时保留人物是谁，例如把用户说的‘画你自己’传作‘画你自己’，不要只传画面描述。"
-                "普通的作品讨论、引用他人文字、内部报告继续照常聊天。"
+                text=marker + "\n" + "\n".join(guidance)
                 + recent_hint
                 + "\n</literary_arts>"
             ).mark_as_temp()
         )
+
+    @filter.llm_tool(name=PAINT_TOOL)
+    async def paint_tool(
+        self, event: AstrMessageEvent, theme: str, reference: str = ""
+    ) -> str:
+        """在当前聊天里画一张原创插画并直接发图。闲聊时有了灵感、想用画表达，或对方想看画，你都可以自己决定画什么、什么时候画。不必等对方下指令，也不必每轮都画。
+
+        Args:
+            theme(string): 你想画的场景、人物和感觉，可以从对话里取材，也可以自己想。画自己的形象时写“自画像”，画对方时写清是聊天对象。
+            reference(string): 可选的作品编号，用来给已有作品画插图或沿用画中形象。没有参考时留空。
+        """
+        return await self.model_tool(event, "create", "paint", theme, reference)
 
     @filter.llm_tool(name=TOOL)
     async def model_tool(
@@ -403,7 +439,7 @@ class LiteraryArts(Star):
     ) -> str:
         """按当前人格和用户一起创作，可以发送真正的插画和音频，并续写、改稿、朗读、重发或导出作品。
 
-        用户表达想创作或回看作品时使用。作品发送成功后，按回执简短自然接话即可。
+        与用户一起创作或回看作品时使用。聊天中想随手画一张时，可以直接使用 literary_arts_paint。作品发送成功后，按回执自然接话即可。
 
         Args:
             action(string): create 新作、continue 续写、revise 改稿、coauthor 共创、list 作品、show 重发、read 朗读、export 导出、ideas 灵感、surprise 盲盒、room 把指定文字作品送到自己私聊的小屋、adapt_game 改编用户自己的接龙、adapt_listening 续写刚听的片段、sticker_paint 参考表情包风格绘画。
